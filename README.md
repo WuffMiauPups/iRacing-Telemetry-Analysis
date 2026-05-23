@@ -22,22 +22,22 @@ browse every session you've ever logged.
 
 ### Live tab (driving)
 
-- **Personal-best banner** — shows your all-time fastest lap at the current track and when you set it, scanned across every past session in `race_logs/`.
-- **Live sector-delta banner** — as you cross each of the 3 main sector boundaries, shows the just-completed sector's time with delta to your session best. Star marker for new bests.
-- **Qualifying panel** — large best/last/delta display, auto-emphasised in Qualifying sessions.
-- **Timing panel** — car ahead + you + car behind, with gaps, per-lap delta, sector times, and "will catch / will be caught in ~N laps" projections.
-- **Track map** — live positions of all cars, coloured by classification position.
-- **Car-status panel** — RPM, oil temp, water temp, voltage, with green/yellow/red threshold coloring.
-- **Auto-finalize** — 5 s after iRacing disconnects, if you completed ≥ 1 lap, the session finalizes automatically (plots + summaries). No Ctrl+C required.
+- **Personal-best banner** shows your all-time fastest lap at the current track and when you set it, scanned across every past session in `race_logs/`.
+- **Live sector-delta banner** as you cross each of the 3 main sector boundaries, shows the just-completed sector's time with delta to your session best. Star marker for new bests.
+- **Qualifying panel** large best/last/delta display, auto-emphasised in Qualifying sessions.
+- **Timing panel** car ahead + you + car behind, with gaps, per-lap delta, sector times, and "will catch / will be caught in ~N laps" projections.
+- **Track map** live positions of all cars, coloured by classification position.
+- **Car-status panel** RPM, oil temp, water temp, voltage, with green/yellow/red threshold coloring.
+- **Auto-finalize** 5 s after iRacing disconnects, if you completed ≥ 1 lap, the session finalizes automatically (plots + summaries). No Ctrl+C required.
 
 ### Analyze tab (post-session)
 
-- **Session tree** — all your past sessions grouped by track, with lap-time labels.
-- **Lap overlay** — interactive matplotlib plot of Speed / Gas / Brake / Gear / Steering / Delta-to-Best across track position. Click a lap's legend entry to toggle it.
-- **Mini-sector heatmap** — 21 sectors × N laps, coloured by delta to sector-best. 3 main-sector dividers drawn. Title shows theoretical best time.
-- **Brake / throttle / steering variance** — three per-corner bar charts: hard-braking zones (heavy brake application), throttle-release points (where you lift), and steering turn-in points (derived from `|SteeringWheelAngle| > 11°` — catches every corner, including flat-out sweepers where you don't brake). Each chart shows mean position + standard deviation + lap count across the session, so you can spot which corners you're inconsistent at.
-- **Lap-time progression** — scatter + line of lap number → lap time, with skipped laps (out/in/start/finish) marked with grey Xs, theoretical best as a dashed line.
-- **CSV export** — dump the 21 theoretical-best sectors + donor laps + delta to best actual lap as a CSV for external analysis.
+- **Session tree** all your past sessions grouped by track, with lap-time labels.
+- **Lap overlay** interactive matplotlib plot of Speed / Gas / Brake / Gear / Steering / Delta-to-Best across track position. Click a lap's legend entry to toggle it.
+- **Mini-sector heatmap** 21 sectors × N laps, coloured by delta to sector-best. 3 main-sector dividers drawn. Title shows theoretical best time.
+- **Brake / throttle / steering variance** three per-corner bar charts: hard-braking zones (heavy brake application), throttle-release points (where you lift), and steering turn-in points (derived from `|SteeringWheelAngle| > 11°` — catches every corner, including flat-out sweepers where you don't brake). Each chart shows mean position + standard deviation + lap count across the session, so you can spot which corners you're inconsistent at.
+- **Lap-time progression** scatter + line of lap number → lap time, with skipped laps (out/in/start/finish) marked with grey Xs, theoretical best as a dashed line.
+- **CSV export** dump the 21 theoretical-best sectors + donor laps + delta to best actual lap as a CSV for external analysis.
 
 ![Analyze tab — lap overlay](docs/screenshots/analyze-tab.png)
 ![Mini-sector heatmap](docs/screenshots/mini-sectors.png)
@@ -45,10 +45,10 @@ browse every session you've ever logged.
 
 ### Data logging (always on)
 
-- **Detailed CSV** (`telemetry_detailed.csv`) — 40 channels at 10 Hz: speed, throttle, brake, gear, RPM, steering angle + torque, position, class position, current / last / best lap times, gaps ahead / behind, incidents, fuel level & usage, lateral / longitudinal acceleration, yaw / pitch / roll, velocity XYZ, oil temp & pressure, water temp, voltage, session flags, pit status, delta-to-best-lap.
-- **Lap summary CSV** (`lap_summary.csv`) — per-lap aggregated stats: lap time, position change, fuel used, avg / max speed, gear shifts.
-- **session_meta.json** — track key, car name, session type, start time. Written once at session start so post-session tools can reload the track layout without an iRacing connection.
-- **Continuous lap numbering** — handles iRacing's lap-counter resets in Practice mode.
+- **Detailed CSV** (`telemetry_detailed.csv`) 40 channels at 10 Hz: speed, throttle, brake, gear, RPM, steering angle + torque, position, class position, current / last / best lap times, gaps ahead / behind, incidents, fuel level & usage, lateral / longitudinal acceleration, yaw / pitch / roll, velocity XYZ, oil temp & pressure, water temp, voltage, session flags, pit status, delta-to-best-lap.
+- **Lap summary CSV** (`lap_summary.csv`) per-lap aggregated stats: lap time, position change, fuel used, avg / max speed, gear shifts.
+- **session_meta.json** track key, car name, session type, start time. Written once at session start so post-session tools can reload the track layout without an iRacing connection.
+- **Continuous lap numbering** handles iRacing's lap-counter resets in Practice mode.
 
 ---
 
