@@ -8,7 +8,7 @@ set "PY=python"
 where python >nul 2>&1 || set "PY=py -3"
 
 rem Fehlende Pakete einmalig nachinstallieren
-%PY% -c "import irsdk, rich, matplotlib, numpy" >nul 2>&1
+%PY% -c "import irsdk, rich, matplotlib, numpy, PySide6" >nul 2>&1
 if errorlevel 1 (
     echo Fehlende Python-Pakete - installiere requirements.txt ...
     %PY% -m pip install -r requirements.txt
@@ -20,7 +20,10 @@ if errorlevel 1 (
     )
 )
 
-%PY% main.py
-
-echo.
-pause
+rem GUI starten (app.py). main.py ist nur die alte Terminal-Ansicht.
+%PY% app.py
+if errorlevel 1 (
+    echo.
+    echo Das Programm wurde mit einem Fehler beendet - siehe Meldung oben.
+    pause
+)
