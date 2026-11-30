@@ -18,6 +18,7 @@ from PySide6.QtCore import Qt, QThread
 import config
 from gui.live_tab import LiveTab
 from gui.analyze_tab import AnalyzeTab
+from gui.compare_tab import CompareTab
 from gui.worker import TelemetryWorker
 
 
@@ -35,8 +36,10 @@ class MainWindow(QMainWindow):
 
         self.live_tab = LiveTab()
         self.analyze_tab = AnalyzeTab(RACE_LOGS_DIR)
+        self.compare_tab = CompareTab(RACE_LOGS_DIR)
         self.tabs.addTab(self.live_tab, "Live")
         self.tabs.addTab(self.analyze_tab, "Analyze")
+        self.tabs.addTab(self.compare_tab, "Compare")
 
         # Worker in its own thread
         self.thread = QThread()
