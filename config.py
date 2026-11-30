@@ -16,6 +16,7 @@ TICK_STAGNATION_S = 3.0    # Treat as disconnect if SessionTick frozen this long
 
 # --- Sectors ---
 DEFAULT_SECTOR_SPLITS = [0.333, 0.666, 1.0]
+SECTOR_MAX_SAMPLE_GAP_S = 5.0  # Longer pause between samples resets a car's lap
 
 # --- Catch calculator (EMA pace + live gap blend) ---
 EMA_ALPHA = 0.4            # P_n = alpha * L_n + (1 - alpha) * P_(n-1)
@@ -24,11 +25,14 @@ LIVE_WEIGHT = 0.4          # Weight for live gap trend
 LAP_TIME_FILTER_MIN_S = 10.0      # Discard laps shorter than this (pit reset)
 LAP_TIME_FILTER_MAX_FACTOR = 1.07 # Discard laps slower than this * EMA
 LAP_TIME_FILTER_MIN_FACTOR = 0.60 # Discard laps faster than this * EMA
+LAP_FILTER_MAX_REJECTS = 3        # This many discards in a row = new pace, re-seed
 GAP_RATE_MAX = 3.0         # Max plausible s/s gap rate (rejects spikes)
 DELTA_CLAMP = 15.0         # Hard clamp on per-lap delta to filter outliers
 DELTA_DEADBAND = 0.005     # Treat smaller deltas as zero
-GAP_HISTORY_MAX = 30       # Max samples in live-gap rolling window
+GAP_HISTORY_MAX = 600      # Hard cap on samples in live-gap rolling window
 GAP_HISTORY_WINDOW_S = 30.0  # Time window for gap-rate calculation
+GAP_TREND_MIN_SPAN_S = 3.0   # Shortest baseline a gap trend is fitted over
+GAP_TREND_MIN_NOISE_S = 0.02 # Floor for the outlier band of the trend fit
 
 # --- Track mapper ---
 TRACK_SAMPLE_INTERVAL = 0.003  # Sample every 0.3% of lap distance

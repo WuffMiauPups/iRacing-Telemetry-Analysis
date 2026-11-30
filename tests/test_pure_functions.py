@@ -59,9 +59,9 @@ class TestSectorTracker(unittest.TestCase):
 
     def test_full_lap_completion(self):
         st = SectorTracker()
-        # Drive through three sectors then cross start/finish
-        for pct in [0.10, 0.40, 0.80, 0.05]:
-            st.update(0, pct, 1)
+        # Join mid-lap, cross start/finish, then drive one complete lap.
+        for t, pct in enumerate([0.80, 0.05, 0.40, 0.80, 0.05]):
+            st.update(0, pct, 1, now=float(t))
         # After crossing back to sector 0, last_lap_sectors must be populated
         self.assertEqual(len(st.get_last_lap_sectors(0)), 3)
 
@@ -203,8 +203,18 @@ class TestPitWindow(unittest.TestCase):
             lap_fuel_history=None,
         )
         self.assertEqual(out['source'], 'rate')
-        # 120 L/h * (90/3600) = 3 L/lap
-        self.assertAlmostEqual(out['fuel_per_lap'], 3.0)
+        # The sim reports kg/h: 120 kg/h / 0.75 kg/L * (90/3600) = 4 L/lap
+        self.assertAlmostEqual(out['fuel_per_lap'], 4.0)
+
+    def test_compute_rate_uses_the_cars_fuel_density(self):
+        out = compute_pit_window(
+            fuel_level=50.0,
+            fuel_use_per_hour=120.0,
+            last_lap_time=90.0,
+            fuel_kg_per_liter=0.8,
+        )
+        # 120 kg/h / 0.8 kg/L * (90/3600) = 3.75 L/lap
+        self.assertAlmostEqual(out['fuel_per_lap'], 3.75)
 
     def test_compute_no_data(self):
         out = compute_pit_window(None, None, None, None)

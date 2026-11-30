@@ -52,6 +52,11 @@ TICK_COLUMNS = [
     'LapDeltaToBestLap_OK',
 ]
 
+# iRacing publishes a lap's time (CarIdxLastLapTime) up to ~2 s after the
+# S/F crossing. A finished lap's summary row is held back until the value
+# changes, or for at most this many ticks.
+LAP_TIME_SETTLE_TICKS = 50
+
 # Lap summary columns (one row per completed lap)
 LAP_COLUMNS = [
     'Lap',
@@ -107,6 +112,13 @@ class _LapAccumulator:
         self.last_gear = gear
 
 
+def _valid_lap_time(value):
+    """Normalise a sim lap time: None for missing / invalid (<= 0)."""
+    if value is None or value <= 0:
+        return None
+    return value
+
+
 class DataLogger:
     """Logs telemetry data to CSV files.
 
@@ -146,6 +158,12 @@ class DataLogger:
         # Per-lap aggregation state (atomic via dataclass)
         self._lap = _LapAccumulator()
         self._last_valid_position = None  # Last position > 0
+
+        # Finished lap whose official lap time the sim has not published yet:
+        # {'row': dict, 'stale_time': float|None, 'ticks': int} or None.
+        self._pending_lap = None
+        # CarIdxLastLapTime as of the previous tick.
+        self._prev_last_lap_time = None
 
         self._tick_count = 0
         self._start_time = time.time()
@@ -231,13 +249,19 @@ class DataLogger:
             self._tick_file.flush()
 
         # --- Detect new lap (handles iRacing lap counter resets) ---
+        self._settle_pending_lap(last_lap)
+
         if iracing_lap is not None and iracing_lap != self._iracing_lap:
             if self._iracing_lap is not None:
                 # Lap changed — finalize previous lap
                 # Use the best position we saw (last_valid_position), not 0
+                self._write_pending_lap(last_lap)
                 effective_pos = self._last_valid_position or position
                 self._finalize_lap(effective_pos, incidents,
-                                   conn.get('FuelLevel'), last_lap)
+                                   conn.get('FuelLevel'),
+                                   self._prev_last_lap_time)
+                # The sim occasionally publishes on this very tick.
+                self._settle_pending_lap(last_lap)
                 self._continuous_lap += 1
 
             # Start tracking new lap
@@ -251,9 +275,17 @@ class DataLogger:
 
         # Accumulate per-lap stats
         self._lap.record(speed * 3.6 if speed else None, throttle, brake, gear)
+        self._prev_last_lap_time = last_lap
 
-    def _finalize_lap(self, current_pos, current_incidents, current_fuel, lap_time):
-        """Write a completed lap to the lap summary CSV."""
+    def _finalize_lap(self, current_pos, current_incidents, current_fuel,
+                      stale_lap_time):
+        """Aggregate a completed lap and hold its summary row back until the
+        sim publishes the lap time.
+
+        `stale_lap_time` is CarIdxLastLapTime as of the tick before the lap
+        change, i.e. still the PREVIOUS lap's time; the row is written by
+        `_settle_pending_lap` once the value changes.
+        """
         lap = self._lap
 
         # Position change (positive = gained positions)
@@ -286,7 +318,7 @@ class DataLogger:
 
         row = {
             'Lap': self._continuous_lap + 1,  # 1-based for display
-            'LapTime': round(lap_time, 3) if lap_time and lap_time > 0 else None,
+            'LapTime': None,  # filled in by _settle_pending_lap
             'Position': display_pos if display_pos and display_pos > 0 else None,
             'PositionChange': pos_change,
             'Incidents': incidents_this_lap,
@@ -298,8 +330,42 @@ class DataLogger:
             'GearShifts': lap.gear_shifts,
         }
 
-        self._lap_writer.writerow(row)
+        self._pending_lap = {
+            'row': row,
+            'stale_time': _valid_lap_time(stale_lap_time),
+            'ticks': 0,
+        }
+
+    def _settle_pending_lap(self, last_lap_time):
+        """Write the held-back lap row once its lap time is known."""
+        pending = self._pending_lap
+        if pending is None:
+            return
+        pending['ticks'] += 1
+        current = _valid_lap_time(last_lap_time)
+        if current != pending['stale_time']:
+            self._write_pending_lap(last_lap_time)
+        elif pending['ticks'] >= LAP_TIME_SETTLE_TICKS:
+            # The sim never published a new value: no valid time for this lap.
+            self._write_pending_lap(None)
+
+    def _write_pending_lap(self, last_lap_time):
+        """Write the held-back row now. The lap time is only used when it
+        differs from the stale value seen at the lap change."""
+        pending = self._pending_lap
+        if pending is None:
+            return
+        self._pending_lap = None
+        current = _valid_lap_time(last_lap_time)
+        if current is not None and current != pending['stale_time']:
+            pending['row']['LapTime'] = round(current, 3)
+        self._lap_writer.writerow(pending['row'])
         self._lap_file.flush()
+
+    def flush_pending_lap(self):
+        """Write a still-held-back lap row (without a lap time). Call before
+        reading the summary at shutdown."""
+        self._write_pending_lap(None)
 
     def get_lap_data(self):
         """Read back the lap summary data for session summary generation."""
@@ -316,6 +382,10 @@ class DataLogger:
 
     def close(self):
         """Close CSV files."""
+        try:
+            self.flush_pending_lap()
+        except Exception:
+            pass
         try:
             self._tick_file.flush()
             self._tick_file.close()

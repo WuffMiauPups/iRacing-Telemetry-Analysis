@@ -244,6 +244,8 @@ def main():
                                 last_lap_time=conn.get('LapLastLapTime') or
                                               (timing_data.get('player', {}) or {}).get('last_lap'),
                                 lap_fuel_history=fuel_used_history,
+                                fuel_kg_per_liter=(conn.driver_info or {}).get(
+                                    'DriverCarFuelKgPerLtr'),
                             )
                         except Exception:
                             display_cache['pit_data'] = None
@@ -272,6 +274,7 @@ def main():
     finally:
         # Generate session summary before closing
         try:
+            data_logger.flush_pending_lap()
             lap_data = data_logger.get_lap_data()
             if lap_data:
                 summary_path = generate_session_summary(

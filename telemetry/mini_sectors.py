@@ -188,6 +188,53 @@ def compute_lap_sectors(lap_ticks, lap_time=None):
     return sectors
 
 
+def lap_time_curve(lap_ticks, lap_time=None):
+    """Elapsed lap time as a function of track position, for one lap.
+
+    Returns (pcts, seconds): two equally long lists with strictly increasing
+    LapDistPct, usable with np.interp. This is the sim's own lap clock, so
+    the difference between two laps' curves is their true time delta in
+    seconds at every point of the track.
+
+    The curve is anchored at the S/F line where the recording allows it:
+    (0, 0) when the data starts within MAX_FIRST_PCT, and (1, lap_time)
+    when `lap_time` is known and consistent with the last recorded tick.
+
+    A curve that could not be anchored at either end (first position > 0
+    and last position < 1) comes from a lap whose clock did not run from
+    line to line; callers comparing laps should skip it.
+
+    Returns (None, None) when the lap clock is unusable (missing, not
+    running, or reset mid-lap by a tow / pit teleport).
+    """
+    trimmed = _trim_lap_ticks(lap_ticks, lap_time=lap_time)
+    if not trimmed:
+        return None, None
+
+    pcts, seconds = [], []
+    for pct, values in trimmed:
+        t = values.get('LapCurrentLapTime')
+        if t is None or t <= 0:
+            continue  # clock not started yet (out-lap, first metres of a lap)
+        if pcts and pct <= pcts[-1]:
+            continue  # duplicate position sample
+        pcts.append(pct)
+        seconds.append(t)
+    if len(pcts) < 10:
+        return None, None
+
+    if 0 < pcts[0] <= MAX_FIRST_PCT:
+        pcts.insert(0, 0.0)
+        seconds.insert(0, 0.0)
+    # The last tick's clock can sit a few ms past the official time (clock
+    # and position come from neighbouring sim frames); never step backwards.
+    if (lap_time is not None and MIN_LAST_PCT <= pcts[-1] < 1.0
+            and abs(lap_time - seconds[-1]) <= MAX_LAP_TIME_INCONSISTENCY):
+        pcts.append(1.0)
+        seconds.append(max(lap_time, seconds[-1]))
+    return pcts, seconds
+
+
 def compute_theoretical_best(laps_sectors):
     """Sum of fastest sector time across all laps, per mini-sector.
 

@@ -37,14 +37,22 @@ def fuel_for_laps(fuel_per_lap, laps, reserve_laps=0.5):
     return fuel_per_lap * (laps + reserve_laps)
 
 
+# iRacing reports FuelUsePerHour in kg/h but FuelLevel in litres. Petrol
+# density used when the car's own value (DriverCarFuelKgPerLtr) is unknown.
+DEFAULT_FUEL_KG_PER_LITER = 0.75
+
+
 def compute_pit_window(fuel_level, fuel_use_per_hour, last_lap_time,
-                       lap_fuel_history=None):
+                       lap_fuel_history=None, fuel_kg_per_liter=None):
     """Build a pit-window summary dict for the renderer.
 
     Strategy:
     1. Prefer lap-by-lap history if available (most accurate)
     2. Fall back to FuelUsePerHour * lap_time / 3600 if not enough history
     3. Return all-None if neither source is usable
+
+    `fuel_use_per_hour` is the sim's value in kg/h; it is converted to
+    litres with `fuel_kg_per_liter` so it matches `fuel_level`.
 
     Returns a dict with keys:
         fuel_per_lap, laps_remaining, fuel_level, source
@@ -59,7 +67,10 @@ def compute_pit_window(fuel_level, fuel_use_per_hour, last_lap_time,
 
     if fuel_per_lap is None and fuel_use_per_hour is not None and last_lap_time:
         if fuel_use_per_hour > 0 and last_lap_time > 0:
-            fuel_per_lap = fuel_use_per_hour * (last_lap_time / 3600.0)
+            density = fuel_kg_per_liter
+            if density is None or density <= 0:
+                density = DEFAULT_FUEL_KG_PER_LITER
+            fuel_per_lap = fuel_use_per_hour / density * (last_lap_time / 3600.0)
             source = 'rate'
 
     return {

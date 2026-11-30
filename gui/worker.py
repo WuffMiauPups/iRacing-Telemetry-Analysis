@@ -164,6 +164,7 @@ class TelemetryWorker(QObject):
         # Session summaries (mirrors main.py finally block).
         if self.data_logger is not None and self._session_dir is not None:
             try:
+                self.data_logger.flush_pending_lap()
                 lap_data = self.data_logger.get_lap_data()
                 if lap_data:
                     generate_session_summary(

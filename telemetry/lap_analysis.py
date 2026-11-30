@@ -22,7 +22,7 @@ from telemetry.lap_data import (
     filter_laps,
     resample_lap as _resample_lap,
     find_best_lap,
-    get_lap_times_from_summary as _get_lap_times_from_summary,
+    get_lap_times as _get_lap_times,
 )
 
 
@@ -92,8 +92,11 @@ def generate_lap_analysis(session_dir, include_all=False):
     lap_nums = sorted(valid_laps.keys())
 
     # Get lap times for labeling
-    lap_times = _get_lap_times_from_summary(session_dir)
-    best_lap = _find_best_lap(valid_laps, lap_times)
+    lap_times = _get_lap_times(session_dir)
+    # Best among the laps that are actually analysed; a filtered-out lap
+    # (e.g. the starting lap) cannot serve as the reference.
+    best_lap = _find_best_lap(
+        valid_laps, {k: v for k, v in lap_times.items() if k in valid_laps})
 
     # If no lap times available, just use the first valid lap as "best"
     if best_lap is None and lap_nums:
@@ -265,7 +268,7 @@ def generate_lap_analysis(session_dir, include_all=False):
         )
         # Pass the full LapTime so sector 0 and sector 20 anchor correctly
         # at the S/F line (t=0 and t=LapTime respectively). lap_times keys
-        # are now 0-based (see get_lap_times_from_summary docstring).
+        # are 0-based tick-data lap numbers (see lap_data.get_lap_times).
         laps_sectors = {ln: compute_lap_sectors(valid_laps[ln],
                                                  lap_time=lap_times.get(ln))
                         for ln in lap_nums}

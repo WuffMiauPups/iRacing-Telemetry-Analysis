@@ -8,6 +8,38 @@ import config
 DEFAULT_SECTOR_SPLITS = config.DEFAULT_SECTOR_SPLITS
 
 
+def _fit_line(samples):
+    """Least-squares line through (t, value) samples.
+
+    Returns (slope, intercept, origin) with value ≈ intercept +
+    slope * (t - origin), or None if all samples share one timestamp.
+    Times are taken relative to the first sample to keep the sums small.
+    """
+    n = len(samples)
+    origin = samples[0][0]
+    mean_t = sum(t - origin for t, _ in samples) / n
+    mean_v = sum(v for _, v in samples) / n
+    sxx = sum((t - origin - mean_t) ** 2 for t, _ in samples)
+    if sxx <= 0:
+        return None
+    sxy = sum((t - origin - mean_t) * (v - mean_v) for t, v in samples)
+    slope = sxy / sxx
+    return slope, mean_v - slope * mean_t, origin
+
+
+def _unwrap_est_gap(est_diff, expected_gap, lap_time):
+    """Resolve the whole-lap ambiguity of an EstTime difference.
+
+    CarIdxEstTime restarts at the S/F line, so the raw difference of two
+    cars is only known modulo one lap. `expected_gap` (signed, from lap
+    progress) is coarse but unambiguous; shift the fine `est_diff` by the
+    number of whole laps that brings it closest to that.
+    """
+    if lap_time is None or lap_time <= 0:
+        return est_diff
+    return est_diff + round((expected_gap - est_diff) / lap_time) * lap_time
+
+
 def _safe_idx(arr, i):
     """Return arr[i] if the index is valid, else None.
 
@@ -25,7 +57,17 @@ def _safe_idx(arr, i):
 
 
 class SectorTracker:
-    """Tracks sector times for all cars by monitoring CarIdxLapDistPct."""
+    """Tracks sector times for all cars by monitoring CarIdxLapDistPct.
+
+    A sector boundary is almost never hit exactly on a sample, so the
+    crossing time is linearly interpolated between the two samples either
+    side of it. Sector times are therefore accurate to a few milliseconds
+    regardless of the polling rate, instead of being quantised to it.
+
+    `completed_sectors[i]` is always the time of sector i of the current
+    lap: a sector is only recorded when its start was observed and all
+    earlier sectors of the lap were timed too.
+    """
 
     def __init__(self, sector_splits=None):
         self.sector_splits = sector_splits or DEFAULT_SECTOR_SPLITS
@@ -33,12 +75,17 @@ class SectorTracker:
         # Per car_idx tracking state
         self._tracking = {}
 
-    def _init_car(self, car_idx):
-        """Initialize tracking for a car."""
+    def _init_car(self, car_idx, lap_dist_pct, now):
+        """Start tracking a car at its current position.
+
+        The car is somewhere inside a sector, so that sector's start time is
+        unknown until the next boundary is crossed.
+        """
         self._tracking[car_idx] = {
-            'last_pct': 0.0,
-            'current_sector': 0,
-            'sector_start_time': time.time(),
+            'last_pct': lap_dist_pct,
+            'last_time': now,
+            'current_sector': self._get_sector_index(lap_dist_pct),
+            'sector_start_time': None,
             'completed_sectors': [],
             'last_lap_sectors': [],
         }
@@ -50,38 +97,79 @@ class SectorTracker:
                 return i
         return self.num_sectors - 1
 
-    def update(self, car_idx, lap_dist_pct, lap_num):
+    def _crossing_time(self, state, left_sector, lap_dist_pct, now):
+        """Interpolate when the car crossed the end of `left_sector`."""
+        prev_pct = state['last_pct']
+        prev_time = state['last_time']
+        if left_sector == self.num_sectors - 1:
+            boundary = 1.0  # start/finish line
+        else:
+            boundary = self.sector_splits[left_sector]
+        # Unwrap the S/F line (0.99 -> 0.01 becomes 0.99 -> 1.01).
+        pct = lap_dist_pct if lap_dist_pct >= prev_pct else lap_dist_pct + 1.0
+        span = pct - prev_pct
+        if span <= 0:
+            return now
+        frac = min(1.0, max(0.0, (boundary - prev_pct) / span))
+        return prev_time + frac * (now - prev_time)
+
+    @staticmethod
+    def _reset_lap(state):
+        """Forget the running lap — its sector starts are no longer known."""
+        state['completed_sectors'] = []
+        state['sector_start_time'] = None
+
+    def update(self, car_idx, lap_dist_pct, lap_num, now=None):
         """Update sector tracking for a car.
 
         Call this each tick with the car's current lap distance percentage.
+        `now` is the time of the sample in seconds; pass the sim's
+        SessionTime when available so sector times are immune to polling
+        jitter. Defaults to the wall clock.
         """
-        if car_idx not in self._tracking:
-            self._init_car(car_idx)
+        if now is None:
+            now = time.time()
 
-        state = self._tracking[car_idx]
-        now = time.time()
+        state = self._tracking.get(car_idx)
+        if state is None:
+            self._init_car(car_idx, lap_dist_pct, now)
+            return
+
         current_sector = self._get_sector_index(lap_dist_pct)
+        left_sector = state['current_sector']
+        dt = now - state['last_time']
+        # A clock that ran backwards (new session) or a long pause between
+        # samples means the previous sample cannot be interpolated from.
+        continuous = 0 <= dt <= config.SECTOR_MAX_SAMPLE_GAP_S
 
         # Detect sector boundary crossing
-        if current_sector != state['current_sector']:
+        if current_sector != left_sector:
             # Check for forward progression (not a teleport/reset)
-            if current_sector == (state['current_sector'] + 1) % self.num_sectors:
-                sector_time = now - state['sector_start_time']
-                state['completed_sectors'].append(sector_time)
-                state['sector_start_time'] = now
+            sequential = current_sector == (left_sector + 1) % self.num_sectors
+            if sequential and continuous:
+                crossed_at = self._crossing_time(state, left_sector,
+                                                 lap_dist_pct, now)
+                started_at = state['sector_start_time']
+                if (started_at is not None
+                        and len(state['completed_sectors']) == left_sector):
+                    state['completed_sectors'].append(crossed_at - started_at)
+                state['sector_start_time'] = crossed_at
 
-                # If we completed all sectors (crossed start/finish)
+                # Crossed start/finish: publish the lap if it is complete.
                 if current_sector == 0:
-                    state['last_lap_sectors'] = state['completed_sectors']
+                    if len(state['completed_sectors']) == self.num_sectors:
+                        state['last_lap_sectors'] = state['completed_sectors']
                     state['completed_sectors'] = []
             else:
-                # Non-sequential sector change (pit, reset, etc.) — reset tracking
-                state['completed_sectors'] = []
-                state['sector_start_time'] = now
+                # Non-sequential sector change (pit, reset, etc.)
+                self._reset_lap(state)
 
             state['current_sector'] = current_sector
+        elif not continuous:
+            self._reset_lap(state)
 
         state['last_pct'] = lap_dist_pct
+        state['last_time'] = now
 
     def get_last_lap_sectors(self, car_idx):
         """Get completed sector times for the last full lap."""
@@ -120,6 +208,7 @@ class CatchCalculator:
         self._ema_pace = {}           # car_idx -> current EMA pace (single float)
         self._last_lap_num = {}       # car_idx -> last seen lap number
         self._lap_count = {}          # car_idx -> number of laps recorded
+        self._rejected_laps = {}      # car_idx -> consecutive laps the filter dropped
 
         # Live gap tracking: (timestamp, gap) per car pair
         self._gap_history = {}
@@ -148,10 +237,21 @@ class CatchCalculator:
         # Keep the existing slow-lap filter, and add a "too fast to be real" guard.
         if car_idx in self._ema_pace:
             ema = self._ema_pace[car_idx]
-            if lap_time > ema * config.LAP_TIME_FILTER_MAX_FACTOR:
-                return  # Discard — don't let it poison the pace estimate
-            if lap_time < ema * config.LAP_TIME_FILTER_MIN_FACTOR:
+            is_outlier = (lap_time > ema * config.LAP_TIME_FILTER_MAX_FACTOR or
+                          lap_time < ema * config.LAP_TIME_FILTER_MIN_FACTOR)
+            if is_outlier:
+                rejected = self._rejected_laps.get(car_idx, 0) + 1
+                if rejected < config.LAP_FILTER_MAX_REJECTS:
+                    self._rejected_laps[car_idx] = rejected
+                    return  # Discard — don't let it poison the pace estimate
+                # Several outliers in a row are not outliers: the pace has
+                # changed for good (rain, damage, tyres). Without this the
+                # estimate would stay frozen at the old pace forever.
+                self._rejected_laps[car_idx] = 0
+                self._ema_pace[car_idx] = lap_time
+                self._lap_count[car_idx] = self._lap_count.get(car_idx, 0) + 1
                 return
+            self._rejected_laps[car_idx] = 0
 
         if car_idx not in self._ema_pace:
             # First lap — initialize EMA
@@ -189,15 +289,23 @@ class CatchCalculator:
                 if gap_rate > config.GAP_RATE_MAX:
                     return
 
-        self._gap_history[key].append((now, gap_seconds))
+        history = self._gap_history[key]
+        history.append((now, gap_seconds))
 
-        if len(self._gap_history[key]) > self._gap_history_max:
-            self._gap_history[key] = self._gap_history[key][-self._gap_history_max:]
+        # The window is defined in time, not samples, so the trend covers the
+        # same span whether gaps arrive at 1 Hz or 10 Hz.
+        cutoff = now - config.GAP_HISTORY_WINDOW_S
+        if history[0][0] < cutoff or len(history) > self._gap_history_max:
+            history = [s for s in history if s[0] >= cutoff]
+            self._gap_history[key] = history[-self._gap_history_max:]
 
     def get_live_delta_per_second(self, player_idx, other_idx):
         """How fast the gap is changing (seconds/second).
 
-        Uses a trimmed average of per-sample gap rates over the last 30s.
+        Least-squares slope of the gap over the last GAP_HISTORY_WINDOW_S
+        seconds, refitted once without outliers. Fitting a line through all
+        samples is far less noisy than averaging sample-to-sample
+        differences, which amplify measurement noise.
         Positive = gap shrinking (catching). Negative = gap growing.
         """
         key = (player_idx, other_idx)
@@ -209,33 +317,30 @@ class CatchCalculator:
         recent = [(t, g) for t, g in samples if t >= cutoff]
         if len(recent) < 3:
             return None
+        if recent[-1][0] - recent[0][0] < config.GAP_TREND_MIN_SPAN_S:
+            return None  # too short a baseline for a meaningful trend
 
-        rates = []
-        for i in range(1, len(recent)):
-            t0, g0 = recent[i - 1]
-            t1, g1 = recent[i]
-            dt = t1 - t0
-            if dt <= 0:
-                continue
-
-            # Positive => catching (gap shrinking)
-            rate = (g0 - g1) / dt
-
-            # Ignore physically implausible rates from telemetry spikes.
-            if abs(rate) > config.GAP_RATE_MAX:
-                continue
-
-            rates.append(rate)
-
-        if len(rates) < 2:
+        fit = _fit_line(recent)
+        if fit is None:
             return None
+        slope, intercept, origin = fit
 
-        rates.sort()
-        trim = int(len(rates) * 0.2)
-        if trim > 0 and len(rates) > (trim * 2):
-            rates = rates[trim:-trim]
+        # One robust pass: drop samples far off the line, then refit.
+        residuals = [abs(g - (intercept + slope * (t - origin))) for t, g in recent]
+        scale = 1.4826 * sorted(residuals)[len(residuals) // 2]
+        limit = 3.0 * max(scale, config.GAP_TREND_MIN_NOISE_S)
+        inliers = [s for s, r in zip(recent, residuals) if r <= limit]
+        if 3 <= len(inliers) < len(recent):
+            refit = _fit_line(inliers)
+            if refit is not None:
+                slope = refit[0]
 
-        return sum(rates) / len(rates)
+        # Positive => catching (gap shrinking)
+        rate = -slope
+        # Ignore physically implausible rates from telemetry spikes.
+        if abs(rate) > config.GAP_RATE_MAX:
+            return None
+        return rate
 
     def calc_catch_time(self, gap_seconds, player_idx, other_idx, my_pace, other_pace):
         """Calculate catch time using blended EMA pace + live gap trend.
@@ -280,7 +385,8 @@ class CatchCalculator:
             return {
                 'laps_to_catch': None, 'seconds_to_catch': None,
                 'gaining': False, 'per_lap_delta': round(blended, 3),
-                'live_delta_per_sec': round(live_delta_per_sec, 4) if live_delta_per_sec else None,
+                'live_delta_per_sec': (round(live_delta_per_sec, 4)
+                                       if live_delta_per_sec is not None else None),
                 'gap': round(gap_seconds, 2),
             }
 
@@ -293,7 +399,8 @@ class CatchCalculator:
             'seconds_to_catch': round(seconds_to_catch, 0) if seconds_to_catch and seconds_to_catch > 0 else None,
             'gaining': blended > 0,
             'per_lap_delta': round(blended, 3),
-            'live_delta_per_sec': round(live_delta_per_sec, 4) if live_delta_per_sec else None,
+            'live_delta_per_sec': (round(live_delta_per_sec, 4)
+                                       if live_delta_per_sec is not None else None),
             'gap': round(gap_seconds, 2),
         }
 
@@ -359,6 +466,10 @@ class TimingMonitor:
         if positions is None:
             return
 
+        # The sim clock belongs to the same sample as the positions; the wall
+        # clock would add our own polling jitter to every sector time.
+        now = self.conn.get('SessionTime')
+
         for car_idx, pos in enumerate(positions):
             if pos is None or pos <= 0:
                 continue
@@ -366,7 +477,7 @@ class TimingMonitor:
             lap = _safe_idx(laps, car_idx)
             if pct is None or lap is None:
                 continue
-            self.sector_tracker.update(car_idx, pct, lap)
+            self.sector_tracker.update(car_idx, pct, lap, now=now)
 
     def update_catch_calculator(self):
         """Feed latest lap times into the catch calculator for all cars."""
@@ -406,21 +517,28 @@ class TimingMonitor:
         other_lap = _safe_idx(laps, other_idx)
 
         gap_progress = None
+        signed_progress = None  # seconds, positive = other car is ahead
+        ref_time = None
         if (my_pct is not None and other_pct is not None and
                 my_lap is not None and other_lap is not None and
                 my_pct >= 0 and other_pct >= 0):
 
+            # Prefer the filtered pace: a single slow lap (spin, traffic)
+            # would otherwise inflate every gap for a whole lap.
+            my_pace = self.catch_calc.get_pace(player_idx)
             my_last = _safe_idx(last_times, player_idx)
             my_best = _safe_idx(best_times, player_idx)
-            ref_time = None
-            if my_last is not None and my_last > 0:
+            if my_pace is not None and my_pace > 0:
+                ref_time = my_pace
+            elif my_last is not None and my_last > 0:
                 ref_time = my_last
             elif my_best is not None and my_best > 0:
                 ref_time = my_best
 
             if ref_time is not None:
                 pct_diff = (other_lap + other_pct) - (my_lap + my_pct)
-                gap_progress = abs(pct_diff * ref_time)
+                signed_progress = pct_diff * ref_time
+                gap_progress = abs(signed_progress)
 
         gap_est = None
         est_times = self.conn.get('CarIdxEstTime')
@@ -428,7 +546,15 @@ class TimingMonitor:
         other_est = _safe_idx(est_times, other_idx)
         if (my_est is not None and other_est is not None and
                 my_est > 0 and other_est > 0):
-            gap_est = abs(other_est - my_est)
+            est_diff = other_est - my_est
+            if signed_progress is not None:
+                # EstTime restarts at the S/F line; without unwrapping the
+                # difference is off by a whole lap while only one of the two
+                # cars has crossed it.
+                est_diff = _unwrap_est_gap(
+                    est_diff, signed_progress,
+                    self._get_est_lap_time(player_idx) or ref_time)
+            gap_est = abs(est_diff)
 
         if self._gap_mode == 'progress':
             return gap_progress
@@ -442,6 +568,23 @@ class TimingMonitor:
         if gap_progress is not None:
             return gap_progress
         return gap_est
+
+    def _get_est_lap_time(self, car_idx):
+        """Lap time the sim's CarIdxEstTime is scaled to for this car."""
+        try:
+            info = self.conn.driver_info
+            for d in info['Drivers']:
+                if d['CarIdx'] == car_idx:
+                    est = d.get('CarClassEstLapTime')
+                    if est and est > 0:
+                        return est
+                    break
+            est = info.get('DriverCarEstLapTime')
+            if est and est > 0:
+                return est
+        except (TypeError, KeyError, AttributeError):
+            pass
+        return None
 
     def _get_gap_to_car_legacy(self, player_idx, other_idx):
         """Previous gap estimator kept as fallback for safe rollout."""
@@ -547,10 +690,9 @@ class TimingMonitor:
         if behind_idx is not None:
             behind_pace = self.catch_calc.get_pace(behind_idx)
             # Flip perspective: the car behind is trying to catch ME
-            if gap_behind is not None and behind_pace is not None and my_pace is not None:
-                catch_behind = self.catch_calc.calc_catch_time(
-                    gap_behind, behind_idx, player_idx, behind_pace, my_pace
-                )
+            catch_behind = self.catch_calc.calc_catch_time(
+                gap_behind, behind_idx, player_idx, behind_pace, my_pace
+            )
 
         return {
             'ahead': build_entry(ahead_idx, 'FAHRER VOR MIR'),

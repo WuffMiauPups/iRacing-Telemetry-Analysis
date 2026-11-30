@@ -36,6 +36,66 @@ def detect_brake_points(lap_ticks, threshold=BRAKE_THRESHOLD_PCT):
     return events
 
 
+BRAKE_ZONE_THRESHOLD_PCT = 10.0  # Brake > 10% = a real braking zone, not a brush
+BRAKE_ZONE_MERGE_GAP = 0.01      # Zones closer than 1% of the lap are one corner
+BRAKE_ZONE_MAX_EXIT = 0.08       # Look at most 8% of the lap ahead for the exit
+FULL_THROTTLE_PCT = 95.0         # Throttle >= 95% = back on power, corner done
+
+
+def detect_brake_zones(lap_ticks, threshold=BRAKE_ZONE_THRESHOLD_PCT):
+    """Braking zones of one lap, each with the corner exit that follows it.
+
+    Returns a list of dicts sorted by position, all values in LapDistPct
+    (0–1):
+        start  where the brake is first applied
+        end    where the brake is released
+        exit   where the driver is back on full throttle (corner done);
+               capped at BRAKE_ZONE_MAX_EXIT past `end` and at the next
+               zone's start
+    """
+    zones = []
+    start = None
+    last_pct = None
+    for pct, v in lap_ticks:
+        b = v.get('Brake')
+        if b is None:
+            continue
+        if b > threshold:
+            if start is None:
+                start = pct
+            last_pct = pct
+        elif start is not None:
+            zones.append([start, last_pct])
+            start = None
+    if start is not None:
+        zones.append([start, last_pct])
+
+    merged = []
+    for zone in zones:
+        if merged and zone[0] - merged[-1][1] <= BRAKE_ZONE_MERGE_GAP:
+            merged[-1][1] = zone[1]
+        else:
+            merged.append(zone)
+
+    result = []
+    for i, (z_start, z_end) in enumerate(merged):
+        limit = z_end + BRAKE_ZONE_MAX_EXIT
+        if i + 1 < len(merged):
+            limit = min(limit, merged[i + 1][0])
+        z_exit = limit
+        for pct, v in lap_ticks:
+            if pct <= z_end:
+                continue
+            if pct >= limit:
+                break
+            t = v.get('Throttle')
+            if t is not None and t >= FULL_THROTTLE_PCT:
+                z_exit = pct
+                break
+        result.append({'start': z_start, 'end': z_end, 'exit': z_exit})
+    return result
+
+
 def detect_steering_events(lap_ticks, threshold=STEERING_THRESHOLD_RAD):
     """Rising-edge pcts where |SteeringWheelAngle| crosses above threshold.
 

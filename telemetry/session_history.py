@@ -1,6 +1,6 @@
 """Cross-session personal-best tracker.
 
-Walks the race_logs/ directory, reads each session's lap_summary.csv and
+Walks the race_logs/ directory, reads each session's lap times and
 session_meta.json (or folder name fallback), and computes the all-time
 fastest lap per track. Used on the Live tab to show "PB Hockenheim:
 1:30.12 (vor 5 Tagen)" when you return to a track you've driven before.
@@ -11,7 +11,7 @@ import re
 from datetime import datetime
 
 from telemetry.session_meta import load_session_meta
-from telemetry.lap_data import get_lap_times_from_summary
+from telemetry.lap_data import get_lap_times
 
 
 # Folder suffixes for session-type parsing. Ordered longest-first so
@@ -71,7 +71,7 @@ def scan_personal_bests(race_logs_dir):
         if not track:
             continue
 
-        lap_times = get_lap_times_from_summary(session_dir)
+        lap_times = get_lap_times(session_dir)
         if not lap_times:
             continue
 

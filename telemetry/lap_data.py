@@ -244,6 +244,147 @@ def find_best_lap(lap_times):
     return best_lap
 
 
+# A sim-reported lap time must agree with the tick-level lap clock this
+# closely to be attributed to a lap.
+LAP_TIME_MATCH_TOLERANCE_S = 0.3
+# iRacing publishes LastLapTime up to ~2 s after the S/F crossing (0-19 ticks
+# at 10 Hz in the recorded sessions). A following lap with fewer ticks than
+# the first value may not have seen the update yet; a change later than the
+# second is something else (e.g. the following lap's own time).
+_MIN_TICKS_FOR_LAST_LAP_UPDATE = 30
+_MAX_TICKS_TO_PUBLISH = 40
+# The lap clock is sampled one 60 Hz sim frame ahead of the track position
+# (measured: clock-at-line minus official time = 17 ms median over ~300 laps).
+_CLOCK_LEAD_S = 1.0 / 60.0
+# The last pre-S/F tick must be at least this far round the lap for the
+# lap clock to be extrapolated to the line.
+_MIN_PCT_FOR_LINE_ESTIMATE = 0.985
+
+
+def get_lap_times_from_ticks(csv_path):
+    """Derive per-lap times from `telemetry_detailed.csv`.
+
+    Keys are the tick-data `Lap` numbers (0-based `continuous_lap`).
+
+    The sim publishes a lap's official time (`LastLapTime`) only after the
+    car has crossed the line, so the value belonging to lap k shows up in
+    the ticks of lap k+1: usually as the first change shortly after the
+    line (replacing the still-stale time of lap k-1), sometimes already on
+    the first tick. The value is cross-checked against lap k's own clock
+    (`LapCurrentLapTime` extrapolated to the line), so a time is never
+    attributed to the wrong lap. When the recording ended before the sim
+    published the time, the extrapolated clock is used.
+
+    Returns None when the file or the needed columns are missing — callers
+    then fall back to `lap_summary.csv`.
+    """
+    if not os.path.exists(csv_path):
+        return None
+
+    per_lap = {}
+    with open(csv_path, 'r', encoding='utf-8', newline='') as f:
+        # Plain reader + column indices: this runs over every session folder
+        # for the personal-best scan, so it must stay cheap.
+        reader = csv.reader(f)
+        header = next(reader, None) or []
+        try:
+            i_lap = header.index('Lap')
+            i_pct = header.index('LapDistPct')
+            i_last = header.index('LastLapTime')
+            i_clock = header.index('LapCurrentLapTime')
+        except ValueError:
+            return None
+        width = max(i_lap, i_pct, i_last, i_clock) + 1
+        for row in reader:
+            if len(row) < width:
+                continue
+            lap = safe_float(row[i_lap])
+            if lap is None:
+                continue
+            state = per_lap.setdefault(int(lap), {'n': 0, 'seq': [], 'pre': []})
+            # Every change of LastLapTime within the lap: (tick index, value).
+            published = safe_float(row[i_last])
+            if published is not None and published <= 0:
+                published = None
+            if not state['seq'] or state['seq'][-1][1] != published:
+                state['seq'].append((state['n'], published))
+            state['n'] += 1
+            pct = safe_float(row[i_pct])
+            if pct is not None and pct > 0.5:
+                clock = safe_float(row[i_clock])
+                if clock is not None:
+                    state['pre'] = state['pre'][-1:] + [(pct, clock)]
+
+    lap_times = {}
+    for lap in sorted(per_lap):
+        estimate = _lap_clock_at_line(per_lap[lap]['pre'])
+        if estimate is None or estimate <= 0:
+            continue  # lap never reached the S/F line, or its clock never ran
+        following = per_lap.get(lap + 1)
+        official = None
+        if following is not None:
+            official = _published_lap_time(following['seq'], estimate,
+                                           lap_times.get(lap - 1))
+        if official is not None:
+            lap_times[lap] = round(official, 3)
+        elif following is None or following['n'] < _MIN_TICKS_FOR_LAST_LAP_UPDATE:
+            lap_times[lap] = round(estimate, 3)
+        # else: the sim reported no valid time for this lap (reset, tow, …).
+    return lap_times
+
+
+def _published_lap_time(following_seq, estimate, previous_lap_time):
+    """Pick the finished lap's official time out of the LastLapTime changes
+    seen during the lap that followed it. None if the sim published none."""
+    def matches(value):
+        return (value is not None
+                and abs(value - estimate) <= LAP_TIME_MATCH_TOLERANCE_S)
+
+    # Usual case: published a moment after the line, as the first change.
+    if len(following_seq) > 1 and following_seq[1][0] <= _MAX_TICKS_TO_PUBLISH:
+        early = following_seq[1][1]
+        if matches(early):
+            return early
+
+    # Otherwise it may already have been there on the first tick — unless
+    # that value is just the previous lap's time, not yet replaced.
+    first = following_seq[0][1]
+    is_stale = (first is not None and previous_lap_time is not None
+                and round(first, 3) == previous_lap_time)
+    if matches(first) and not is_stale:
+        return first
+    return None
+
+
+def _lap_clock_at_line(pre_line_ticks):
+    """Extrapolate the lap clock to LapDistPct = 1.0 from the last two
+    (pct, LapCurrentLapTime) samples before the S/F line."""
+    if not pre_line_ticks:
+        return None
+    pct, clock = pre_line_ticks[-1]
+    if pct < _MIN_PCT_FOR_LINE_ESTIMATE:
+        return None
+    if len(pre_line_ticks) >= 2:
+        prev_pct, prev_clock = pre_line_ticks[-2]
+        if pct > prev_pct and clock >= prev_clock:
+            clock += (1.0 - pct) * (clock - prev_clock) / (pct - prev_pct)
+    return clock - _CLOCK_LEAD_S
+
+
+def get_lap_times(session_dir):
+    """Per-lap times for a session, keyed by 0-based tick-data lap number.
+
+    Prefers the tick data (see `get_lap_times_from_ticks`) because older
+    `lap_summary.csv` files carry each lap time one row too late. Falls back
+    to the summary when the tick data cannot provide times.
+    """
+    from_ticks = get_lap_times_from_ticks(
+        os.path.join(session_dir, 'telemetry_detailed.csv'))
+    if from_ticks is not None:
+        return from_ticks
+    return get_lap_times_from_summary(session_dir)
+
+
 def get_lap_times_from_summary(session_dir):
     """Read per-lap times from `lap_summary.csv` in the session directory.
 
