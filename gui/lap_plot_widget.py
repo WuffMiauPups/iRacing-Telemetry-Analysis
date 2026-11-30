@@ -1,10 +1,17 @@
-"""LapPlotWidget — matplotlib-in-Qt lap overlay plot with interactive toggling.
+"""LapPlotWidget — matplotlib-in-Qt lap overlay plot with interactive toggling
+and corner zoom.
 
 Channels (Speed, Throttle, Brake, Gear, Steering, Delta-to-Best) share the
 x-axis (track position 0-100%). Each lap gets one Line2D per channel; we
 store them keyed by lap number so the checkbox list in AnalyzeTab can
 toggle visibility without redrawing everything.
+
+Zooming always acts on the shared x-axis, and every channel's y-axis is
+then re-fitted to the data that is still visible, so a zoomed-in corner
+fills each graph instead of staying squashed at its full-lap scale.
 """
+
+import os
 
 import numpy as np
 import matplotlib
@@ -14,21 +21,42 @@ from matplotlib.figure import Figure
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.backends.backend_qtagg import NavigationToolbar2QT as NavigationToolbar
 
-from PySide6.QtWidgets import QWidget, QVBoxLayout
-from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QComboBox, QPushButton, QLabel,
+    QRubberBand,
+)
+from PySide6.QtCore import Signal, Qt, QRect, QPoint
 
 from telemetry.lap_data import (
     CHANNELS,
     load_and_group_laps,
     resample_lap,
     find_best_lap,
-    get_lap_times_from_summary,
+    get_lap_times,
 )
+from telemetry.mini_sectors import lap_time_curve
+from telemetry.variance_analysis import detect_brake_zones
 
 
 BEST_COLOR = '#00FF66'
 BG_FIG = '#1a1a2e'
 BG_AX = '#16213e'
+
+# Points per lap and channel. Raw data is ~10 Hz (roughly 1000 samples per
+# lap), so this keeps every sample visible when zoomed into a single corner.
+PLOT_POINTS = 2000
+
+X_FULL = (0.0, 100.0)     # track position in %
+MIN_ZOOM_WIDTH = 0.3      # narrowest x-window in % of the lap
+WHEEL_ZOOM_STEP = 0.8     # x-window shrinks to 80% per wheel notch
+MIN_DRAG_PX = 8           # shorter mouse drags count as a click
+Y_MARGIN = 0.08           # headroom above/below the visible data
+ZONE_LEAD = 1.5           # % of lap shown before a braking point
+ZONE_TAIL = 1.0           # % of lap shown after the corner exit
+
+FULL_LAP_LABEL = 'Ganze Runde'
+ZOOM_HINT = ('Mausrad: zoomen  ·  Ziehen: Bereich wählen  ·  '
+             'Rechts ziehen: verschieben  ·  Doppelklick: ganze Runde')
 
 
 class LapPlotWidget(QWidget):
@@ -40,11 +68,42 @@ class LapPlotWidget(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
+        # Zoom bar: jump straight to a braking zone, or step through them.
+        bar = QHBoxLayout()
+        bar.setContentsMargins(6, 4, 6, 0)
+        bar.addWidget(QLabel('Zoom:'))
+        self.zone_combo = QComboBox()
+        self.zone_combo.addItem(FULL_LAP_LABEL)
+        self.zone_combo.setMinimumWidth(190)
+        self.zone_combo.currentIndexChanged.connect(self._on_zone_selected)
+        bar.addWidget(self.zone_combo)
+        self.prev_btn = QPushButton('◀')
+        self.prev_btn.setToolTip('Vorherige Bremszone')
+        self.prev_btn.setFixedWidth(34)
+        self.prev_btn.clicked.connect(lambda: self.step_zone(-1))
+        bar.addWidget(self.prev_btn)
+        self.next_btn = QPushButton('▶')
+        self.next_btn.setToolTip('Nächste Bremszone')
+        self.next_btn.setFixedWidth(34)
+        self.next_btn.clicked.connect(lambda: self.step_zone(+1))
+        bar.addWidget(self.next_btn)
+        self.reset_btn = QPushButton(FULL_LAP_LABEL)
+        self.reset_btn.clicked.connect(self.reset_zoom)
+        bar.addWidget(self.reset_btn)
+        hint = QLabel(ZOOM_HINT)
+        hint.setStyleSheet('color: #888888; font-size: 11px;')
+        bar.addWidget(hint, 1, Qt.AlignRight)
+        layout.addLayout(bar)
+
         self.figure = Figure(facecolor=BG_FIG)
         self.canvas = FigureCanvas(self.figure)
         self.toolbar = NavigationToolbar(self.canvas, self)
         layout.addWidget(self.toolbar)
         layout.addWidget(self.canvas, 1)
+
+        # Drag-selection overlay. A Qt rubber band costs nothing to move,
+        # unlike redrawing seven matplotlib axes on every mouse move.
+        self._rubber = QRubberBand(QRubberBand.Rectangle, self.canvas)
 
         # lap_num -> list[Line2D] across all subplots
         self._lines_by_lap = {}
@@ -53,8 +112,19 @@ class LapPlotWidget(QWidget):
         # axes keyed by channel for re-use
         self._axes = {}
         self._delta_axes = {}
+        # axes -> list of (Line2D, x array, y array), for y re-fitting
+        self._plot_data = {}
+        self._first_ax = None
+        self._legend = None
+        # braking zones of the reference lap: list of (x0, x1, brake_start) in %
+        self._zones = []
+        self._drag = None
 
         self.canvas.mpl_connect('pick_event', self._on_pick)
+        self.canvas.mpl_connect('scroll_event', self._on_scroll)
+        self.canvas.mpl_connect('button_press_event', self._on_press)
+        self.canvas.mpl_connect('motion_notify_event', self._on_motion)
+        self.canvas.mpl_connect('button_release_event', self._on_release)
 
     # ------------------------------------------------------------------
     def load_session(self, session_dir):
@@ -73,12 +143,13 @@ class LapPlotWidget(QWidget):
             return None
 
         lap_nums = sorted(valid.keys())
-        lap_times = get_lap_times_from_summary(session_dir)
-        best_lap = find_best_lap(lap_times)
+        lap_times = get_lap_times(session_dir)
+        best_lap = find_best_lap({k: v for k, v in lap_times.items() if k in valid})
         if best_lap is None and lap_nums:
             best_lap = lap_nums[0]
 
         colors = self._assign_colors(lap_nums, best_lap)
+        self._set_zones(valid.get(best_lap))
         self._render(valid, lap_nums, lap_times, best_lap, colors)
 
         return {
@@ -92,7 +163,227 @@ class LapPlotWidget(QWidget):
         lines = self._lines_by_lap.get(lap_num, [])
         for ln in lines:
             ln.set_visible(visible)
+        # Hidden laps must not hold the y-axes open.
+        self._fit_y_axes()
         self.canvas.draw_idle()
+
+    # ------------------------------------------------------------------
+    # Zoom
+    # ------------------------------------------------------------------
+    def x_range(self):
+        """Currently visible track-position window in %, or None."""
+        if self._first_ax is None:
+            return None
+        lo, hi = self._first_ax.get_xlim()
+        return (min(lo, hi), max(lo, hi))
+
+    def set_x_range(self, x0, x1):
+        """Show track positions x0..x1 (%) on every channel.
+
+        The window is kept inside the lap and at least MIN_ZOOM_WIDTH wide;
+        a window pushed past either end keeps its width (so panning stops
+        at the edge instead of shrinking).
+        """
+        if self._first_ax is None:
+            return
+        lo, hi = X_FULL
+        x0, x1 = min(x0, x1), max(x0, x1)
+        width = min(max(x1 - x0, MIN_ZOOM_WIDTH), hi - lo)
+        centre = (x0 + x1) / 2.0
+        x0 = centre - width / 2.0
+        x0 = min(max(x0, lo), hi - width)
+        self._first_ax.set_xlim(x0, x0 + width)  # fires _on_xlim_changed
+        self.canvas.draw_idle()
+
+    def reset_zoom(self):
+        """Back to the whole lap."""
+        self._select_combo(0)
+        self.set_x_range(*X_FULL)
+
+    def zoom_at(self, centre, factor):
+        """Scale the visible window by `factor` (<1 zooms in), keeping the
+        track position `centre` under the cursor where it is."""
+        current = self.x_range()
+        if current is None or centre is None:
+            return
+        x0, x1 = current
+        self.set_x_range(centre - (centre - x0) * factor,
+                         centre + (x1 - centre) * factor)
+
+    def zone_count(self):
+        return len(self._zones)
+
+    def zoom_to_zone(self, index):
+        """Zoom to braking zone `index` (0-based) of the reference lap."""
+        if not 0 <= index < len(self._zones):
+            return
+        x0, x1, _ = self._zones[index]
+        self._select_combo(index + 1)
+        self.set_x_range(x0, x1)
+
+    def step_zone(self, direction):
+        """Jump to the next (+1) / previous (-1) braking zone relative to
+        what is currently on screen."""
+        if not self._zones:
+            return
+        current = self.x_range()
+        if current is None:
+            return
+        x0, x1 = current
+        if x1 - x0 >= (X_FULL[1] - X_FULL[0]) * 0.999:
+            # Whole lap on screen: start at the first / last zone.
+            self.zoom_to_zone(0 if direction > 0 else len(self._zones) - 1)
+            return
+        centre = (x0 + x1) / 2.0
+        centres = [(z0 + z1) / 2.0 for z0, z1, _ in self._zones]
+        if direction > 0:
+            later = [i for i, c in enumerate(centres) if c > centre + 1e-6]
+            self.zoom_to_zone(later[0] if later else 0)
+        else:
+            earlier = [i for i, c in enumerate(centres) if c < centre - 1e-6]
+            self.zoom_to_zone(earlier[-1] if earlier else len(self._zones) - 1)
+
+    def _set_zones(self, reference_lap_ticks):
+        """Derive the zoom targets from the reference (best) lap."""
+        self._zones = []
+        for zone in detect_brake_zones(reference_lap_ticks or []):
+            start = zone['start'] * 100.0
+            x0 = max(X_FULL[0], start - ZONE_LEAD)
+            x1 = min(X_FULL[1], zone['exit'] * 100.0 + ZONE_TAIL)
+            self._zones.append((x0, x1, start))
+
+        self.zone_combo.blockSignals(True)
+        self.zone_combo.clear()
+        self.zone_combo.addItem(FULL_LAP_LABEL)
+        for i, (_, _, start) in enumerate(self._zones):
+            self.zone_combo.addItem(f'Bremszone {i + 1}  ·  {start:.1f} %')
+        self.zone_combo.blockSignals(False)
+        has_zones = bool(self._zones)
+        self.prev_btn.setEnabled(has_zones)
+        self.next_btn.setEnabled(has_zones)
+
+    def _select_combo(self, index):
+        self.zone_combo.blockSignals(True)
+        self.zone_combo.setCurrentIndex(index)
+        self.zone_combo.blockSignals(False)
+
+    def _on_zone_selected(self, index):
+        if index <= 0:
+            self.set_x_range(*X_FULL)
+        else:
+            self.zoom_to_zone(index - 1)
+
+    def _on_xlim_changed(self, _ax):
+        # In the toolbar's own zoom/pan modes the user controls y by hand.
+        if not self._toolbar_busy():
+            self._fit_y_axes()
+
+    def _fit_y_axes(self):
+        """Stretch every channel's y-axis to the data visible in the current
+        x-window (visible laps only)."""
+        current = self.x_range()
+        if current is None:
+            return
+        x0, x1 = current
+        for ax, entries in self._plot_data.items():
+            lo = hi = None
+            for line, xs, ys in entries:
+                if not line.get_visible():
+                    continue
+                # One sample beyond each edge, so lines entering or leaving
+                # the window are not clipped by the new limits.
+                i0 = max(int(np.searchsorted(xs, x0, side='left')) - 1, 0)
+                i1 = min(int(np.searchsorted(xs, x1, side='right')) + 1, len(xs))
+                segment = ys[i0:i1]
+                segment = segment[np.isfinite(segment)]
+                if segment.size == 0:
+                    continue
+                seg_lo, seg_hi = float(segment.min()), float(segment.max())
+                lo = seg_lo if lo is None else min(lo, seg_lo)
+                hi = seg_hi if hi is None else max(hi, seg_hi)
+            if lo is None:
+                continue
+            pad = (hi - lo) * Y_MARGIN
+            if pad <= 0:
+                pad = max(abs(hi) * 0.05, 0.5)  # flat line: keep it centred
+            if ax.yaxis_inverted():
+                ax.set_ylim(hi + pad, lo - pad)
+            else:
+                ax.set_ylim(lo - pad, hi + pad)
+
+    def _toolbar_busy(self):
+        """True while the matplotlib toolbar's zoom-rect / pan tool is armed."""
+        mode = self.toolbar.mode
+        return getattr(mode, 'value', mode) != ''
+
+    # --- mouse ---------------------------------------------------------
+    def _on_scroll(self, event):
+        if event.inaxes is None or event.xdata is None:
+            return
+        factor = WHEEL_ZOOM_STEP if event.button == 'up' else 1.0 / WHEEL_ZOOM_STEP
+        self.zoom_at(event.xdata, factor)
+
+    def _on_press(self, event):
+        if self._first_ax is None or self._toolbar_busy():
+            return
+        if event.inaxes is None or event.xdata is None:
+            return
+        if self._legend is not None and self._legend.contains(event)[0]:
+            return  # legend clicks toggle laps (see _on_pick)
+        if event.button == 1 and event.dblclick:
+            self._drag = None
+            self.reset_zoom()
+        elif event.button == 1:
+            self._drag = {'mode': 'select', 'px0': event.x}
+        elif event.button == 3:
+            self._drag = {'mode': 'pan', 'px0': event.x, 'range': self.x_range()}
+
+    def _on_motion(self, event):
+        drag = self._drag
+        if drag is None:
+            return
+        if drag['mode'] == 'select':
+            self._show_rubber(drag['px0'], event.x)
+        else:
+            x0, x1 = drag['range']
+            units_per_px = (x1 - x0) / max(self._first_ax.bbox.width, 1.0)
+            shift = (event.x - drag['px0']) * units_per_px
+            self.set_x_range(x0 - shift, x1 - shift)
+
+    def _on_release(self, event):
+        drag, self._drag = self._drag, None
+        self._rubber.hide()
+        if drag is None or drag['mode'] != 'select':
+            return
+        if abs(event.x - drag['px0']) < MIN_DRAG_PX:
+            return  # a click, not a drag
+        self.set_x_range(self._px_to_x(drag['px0']), self._px_to_x(event.x))
+
+    def _px_to_x(self, px):
+        """Figure pixel x -> track position (%), clamped to the plot area."""
+        bbox = self._first_ax.bbox
+        px = min(max(px, bbox.x0), bbox.x1)
+        return float(self._first_ax.transData.inverted().transform((px, bbox.y0))[0])
+
+    def _show_rubber(self, px_a, px_b):
+        """Draw the selection band over all channels, between two figure-pixel
+        x positions."""
+        axes = list(self._plot_data.keys()) or [self._first_ax]
+        left, right = self._first_ax.bbox.x0, self._first_ax.bbox.x1
+        top = max(ax.bbox.y1 for ax in axes)
+        bottom = min(ax.bbox.y0 for ax in axes)
+        px_a = min(max(px_a, left), right)
+        px_b = min(max(px_b, left), right)
+        # matplotlib: device pixels, origin bottom-left. Qt: logical pixels,
+        # origin top-left.
+        ratio = getattr(self.canvas, 'device_pixel_ratio', 1.0) or 1.0
+        height = self.canvas.height()
+        rect = QRect(
+            QPoint(int(min(px_a, px_b) / ratio), int(height - top / ratio)),
+            QPoint(int(max(px_a, px_b) / ratio), int(height - bottom / ratio)),
+        )
+        self._rubber.setGeometry(rect.normalized())
+        self._rubber.show()
 
     # ------------------------------------------------------------------
     def _assign_colors(self, lap_nums, best_lap):
@@ -112,14 +403,19 @@ class LapPlotWidget(QWidget):
         self._legend_to_lap.clear()
         self._axes.clear()
         self._delta_axes.clear()
+        self._plot_data = {}
+        self._first_ax = None
+        self._legend = None
+        self._drag = None
 
         # Channel subplots, then one delta subplot at the bottom.
         # Filter out channels that are LapDeltaToBestLap — we'll render our
-        # own delta panel computed from speed.
+        # own delta panel from the lap clock.
         main_channels = [c for c in CHANNELS if c[0] != 'LapDeltaToBestLap']
         n = len(main_channels) + 1  # + delta panel
 
-        gs = self.figure.add_gridspec(n, 1, hspace=0.12)
+        gs = self.figure.add_gridspec(n, 1, hspace=0.12, left=0.065,
+                                      right=0.99, top=0.985, bottom=0.065)
 
         first_ax = None
         for idx, (col, name, unit, inv) in enumerate(main_channels):
@@ -129,7 +425,7 @@ class LapPlotWidget(QWidget):
             self._axes[col] = ax
 
             for lap in lap_nums:
-                pcts, vals = resample_lap(laps_data[lap], col)
+                pcts, vals = resample_lap(laps_data[lap], col, num_points=PLOT_POINTS)
                 if pcts is None:
                     continue
                 is_best = (lap == best_lap)
@@ -141,14 +437,14 @@ class LapPlotWidget(QWidget):
                     zorder=10 if is_best else 2,
                     label=self._lap_label(lap, lap_times.get(lap), is_best),
                 )
-                self._lines_by_lap.setdefault(lap, []).append(line)
+                self._register_line(ax, lap, line, pcts, vals)
 
             if inv:
                 ax.invert_yaxis()
             unit_str = f' [{unit}]' if unit else ''
-            ax.set_ylabel(f'{name}{unit_str}', color='white', fontsize=9, fontweight='bold')
-            if idx < len(main_channels) - 1:
-                ax.tick_params(labelbottom=False)
+            ax.set_ylabel(f'{name}{unit_str}', color='white', fontsize=8, fontweight='bold')
+            # Position labels live on the delta panel at the bottom only.
+            ax.tick_params(labelbottom=False)
 
             # Legend on the first subplot only.
             if idx == 0:
@@ -158,61 +454,87 @@ class LapPlotWidget(QWidget):
                     facecolor=BG_FIG, edgecolor='#333333', labelcolor='white',
                 )
                 if leg is not None:
+                    self._legend = leg
                     for leg_line, lap in zip(leg.get_lines(), lap_nums):
                         leg_line.set_picker(5)
                         self._legend_to_lap[leg_line] = lap
 
-        # Delta panel — time delta to best lap, computed from speed vs distance.
+            if col == 'Brake':
+                self._label_zones(ax)
+
+        # Delta panel — time delta to best lap, from the sim's lap clock.
         delta_ax = self.figure.add_subplot(gs[n - 1, 0], sharex=first_ax)
         self._style_axes(delta_ax)
-        delta_ax.set_ylabel('Delta zu Best [s]', color='white', fontsize=9, fontweight='bold')
+        delta_ax.set_ylabel('Delta zu Best [s]', color='white', fontsize=8, fontweight='bold')
         delta_ax.set_xlabel('Streckenposition [%]', color='white', fontsize=10)
         delta_ax.axhline(0, color=BEST_COLOR, linewidth=1.5, linestyle='--', alpha=0.7)
         self._axes['_delta'] = delta_ax
 
         self._render_delta(delta_ax, laps_data, lap_nums, lap_times, best_lap, colors)
 
+        self._first_ax = first_ax
+        first_ax.set_xlim(*X_FULL)
+        first_ax.callbacks.connect('xlim_changed', self._on_xlim_changed)
+        self._fit_y_axes()
+        self._select_combo(0)
+
         self.canvas.draw_idle()
 
+    def _register_line(self, ax, lap, line, xs, ys):
+        self._lines_by_lap.setdefault(lap, []).append(line)
+        self._plot_data.setdefault(ax, []).append(
+            (line, np.asarray(xs, dtype=float), np.asarray(ys, dtype=float)))
+
+    def _label_zones(self, ax):
+        """Number the braking zones along the top of the brake channel."""
+        for i, (_, _, start) in enumerate(self._zones):
+            ax.text(start, 0.97, f'B{i + 1}', transform=ax.get_xaxis_transform(),
+                    color='#aaaaaa', fontsize=7, ha='left', va='top',
+                    clip_on=True, zorder=20)
+
     def _render_delta(self, ax, laps_data, lap_nums, lap_times, best_lap, colors):
-        """Integrate inverse speed to get time-per-distance and show time delta
-        against the best lap."""
+        """Time delta to the best lap, in real seconds.
+
+        Each lap's elapsed time is read off the sim's lap clock at the same
+        track positions as the best lap; the difference is how far behind
+        (positive) or ahead (negative) the lap was at that point.
+        """
         if best_lap is None or best_lap not in laps_data:
             return
-        best_pcts, best_speed = resample_lap(laps_data[best_lap], 'Speed_kmh')
-        if best_pcts is None:
+        grid = np.linspace(X_FULL[0], X_FULL[1], PLOT_POINTS)
+        best_time = self._time_on_grid(laps_data[best_lap], lap_times.get(best_lap), grid)
+        if best_time is None:
+            ax.text(0.5, 0.5, 'Keine Zeitdaten für die Bestrunde',
+                    color='#888888', ha='center', va='center',
+                    transform=ax.transAxes, fontsize=9)
             return
-        # Cumulative time along the best lap at each sample (reference curve).
-        best_time = self._cumulative_time(best_pcts, best_speed)
 
         for lap in lap_nums:
             if lap == best_lap:
                 continue
-            pcts, speed = resample_lap(laps_data[lap], 'Speed_kmh')
-            if pcts is None:
+            lap_time = self._time_on_grid(laps_data[lap], lap_times.get(lap), grid)
+            if lap_time is None:
                 continue
-            speed_aligned = np.interp(best_pcts, pcts, speed)
-            lap_time = self._cumulative_time(best_pcts, speed_aligned)
             delta = lap_time - best_time
+            if not np.isfinite(delta).any():
+                continue
             line, = ax.plot(
-                best_pcts, delta,
+                grid, delta,
                 color=colors[lap], linewidth=1.0, alpha=0.8,
                 label=self._lap_label(lap, lap_times.get(lap), False),
             )
-            self._lines_by_lap.setdefault(lap, []).append(line)
+            self._register_line(ax, lap, line, grid, delta)
 
     @staticmethod
-    def _cumulative_time(pcts, speed_kmh):
-        """Cumulative time in seconds along the track given samples of
-        track-position-% and speed in km/h.
-
-        This is an approximate delta visualisation — it ignores the absolute
-        distance scale, so the y-axis is 'arbitrary time units' that are
-        still useful for comparing laps."""
-        speed_ms = np.clip(speed_kmh, 1e-3, None) / 3.6
-        # Treat pcts as evenly spaced 0-100 steps; unit distance per step.
-        dt = 1.0 / speed_ms
-        return np.cumsum(dt)
+    def _time_on_grid(lap_ticks, lap_time, grid_pct):
+        """Elapsed lap time (s) at each grid position (%); NaN where the lap
+        has no data. None if the lap has no usable lap clock."""
+        pcts, seconds = lap_time_curve(lap_ticks, lap_time=lap_time)
+        if pcts is None:
+            return None
+        if pcts[0] > 0.0 and pcts[-1] < 1.0:
+            return None  # clock not tied to the S/F line: not comparable
+        return np.interp(grid_pct / 100.0, pcts, seconds, left=np.nan, right=np.nan)
 
     @staticmethod
     def _style_axes(ax):
@@ -240,5 +562,4 @@ class LapPlotWidget(QWidget):
 
 
 def _csv_path(session_dir):
-    import os
     return os.path.join(session_dir, 'telemetry_detailed.csv')

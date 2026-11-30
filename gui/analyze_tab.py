@@ -19,7 +19,7 @@ from matplotlib.backends.backend_qtagg import NavigationToolbar2QT as Navigation
 from gui.lap_plot_widget import LapPlotWidget
 from gui.log_browser_model import LogBrowserModel
 from telemetry.lap_data import (
-    load_with_metadata, filter_laps, get_lap_times_from_summary,
+    load_with_metadata, filter_laps, get_lap_times,
 )
 from telemetry.session_meta import load_session_meta
 from telemetry.mini_sectors import (
@@ -208,7 +208,7 @@ class AnalyzeTab(QWidget):
         session_type = _resolve_session_type(session_dir)
         sized = {k: v for k, v in laps.items() if len(v) > 50 and k >= 0}
         kept, skip_reasons = filter_laps(sized, lap_meta, race_bounds, session_type)
-        lap_times = get_lap_times_from_summary(session_dir)
+        lap_times = get_lap_times(session_dir)
 
         if not kept:
             self.summary_label.setText('Keine gültigen Runden nach Filterung.')
@@ -362,6 +362,12 @@ class AnalyzeTab(QWidget):
             return
 
         best_lap = result['best_lap']
+        # Laps without a valid time (out-lap, aborted, unfinished) start
+        # unticked: their slow sections would otherwise set the scale of
+        # every graph. Only when at least one lap is timed, so a session of
+        # nothing but such laps still shows something.
+        any_timed = any(result['lap_times'].get(ln) is not None
+                        for ln in result['lap_nums'])
         for lap_num in result['lap_nums']:
             lt = result['lap_times'].get(lap_num)
             label = f"R{lap_num}"
@@ -374,7 +380,10 @@ class AnalyzeTab(QWidget):
 
             item = QListWidgetItem(label)
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-            item.setCheckState(Qt.Checked)
+            visible = lt is not None or not any_timed
+            item.setCheckState(Qt.Checked if visible else Qt.Unchecked)
+            if not visible:
+                self.plot.set_lap_visible(lap_num, False)
             item.setData(Qt.UserRole, lap_num)
             if lap_num == best_lap:
                 item.setBackground(QBrush(BEST_LAP_BG))
