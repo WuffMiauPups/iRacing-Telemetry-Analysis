@@ -6,6 +6,17 @@ import struct
 from pathlib import Path
 import numpy as np
 
+from telemetry.channel_archive import ChannelArchive
+from telemetry.lap_stats import ADJUSTMENTS, lap_stats
+
+# Identify a person, so they never enter the catalogue.
+PRIVATE_FIELDS = {"DriverUserID", "UserName", "AIRosterName", "TelemetryDiskFile"}
+
+
+def is_setting(name):
+    """False for setup entries that are readings or free text."""
+    return not name.startswith(("UpdateCount", "Last", "TreadRemaining", "Notes"))
+
 
 def metadata(raw):
     encoding = "utf-8" if b"Encoding: UTF8" in raw else "cp1252"
@@ -18,7 +29,15 @@ def metadata(raw):
               "DriverSetupLoadTypeName DriverSetupIsModified DriverSetupPassedTech "
               "TrackSurfaceTemp TrackAirTemp TrackSkies TrackWindVel TrackWindDir "
               "TrackRelativeHumidity TrackPrecipitation IsFixedSetup")
+    options = dict(re.findall(r"^  ([A-Za-z0-9]+): *([^\r\n]*)",
+                              header.partition("\n WeekendOptions:")[2]
+                              .partition("\n TelemetryOptions:")[0], re.M))
+    info.update(options)
     result = {k: info.get(k, "").strip(' " ') for k in fields.split()}
+    result["session"] = {k: v.strip(' " ') for k, v in info.items()
+                         if v.strip(' " ') and k not in PRIVATE_FIELDS}
+    result["splits"] = [float(v) for v in re.findall(
+        r"^ +SectorStartPct: *([\d.]+)", header, re.M)]
     result["sessions"] = [s.strip(' " ') for s in re.findall(
         r"^ +SessionType: *([^\r\n]*)", header, re.M)]
     idx = info.get("DriverCarIdx", "").strip()
@@ -42,7 +61,7 @@ def metadata(raw):
             stack.pop()
         if not v:
             stack.append((indent, k))
-        elif not k.startswith(("UpdateCount", "Last", "TreadRemaining", "Notes")):
+        elif is_setting(k):
             values[" / ".join([n for _, n in stack]+[k])] = v[:120]
     result["setup"] = values
     return result
@@ -70,22 +89,34 @@ def read_ibt(path):
             "<4i32s64s32s", buf, base+144*j)
         name = name.split(b"\0")[0].decode("ascii", "replace")
         units[name] = unit.split(b"\0")[0].decode("cp1252", "replace")
-        if size != 1 or kind not in range(1,6):
+        if size < 1 or kind not in range(1,6):
             continue
         dt = np.dtype(("u1","?","<i4","<u4","<f4","<f8")[kind])
-        if not 0 <= offset <= stride-dt.itemsize:
+        if not 0 <= offset <= stride-size*dt.itemsize:
             raise ValueError("Ungültiger Kanal "+name)
-        data[name] = np.ndarray((rows,), dtype=dt, buffer=buf,
-                                offset=off+offset, strides=(stride,))
+        shape, strides = (rows,), (stride,)
+        if size > 1:  # e.g. six 360 Hz torque samples per tick
+            shape, strides = (rows,size), (stride,dt.itemsize)
+        data[name] = np.ndarray(shape, dtype=dt, buffer=buf,
+                                offset=off+offset, strides=strides)
     meta["units"] = units
     meta["car"] = meta.get("CarPath") or path.name.split("_")[0]
     meta["track"] = meta["TrackName"] or path.stem
     return meta, data
 
 
+def read_session(path):
+    """Our own recording: the all-channel archive, or the CSV of older sessions."""
+    archive = ChannelArchive.find(path.parent)
+    if archive is None:
+        return read_csv(path)
+    meta = session_metadata(path)
+    meta["units"] = {k:v["unit"] for k,v in archive.channels.items()}
+    meta["hz"] = 60
+    return meta, archive
+
+
 def read_csv(path):
-    side = path.with_name("session_meta.json")
-    info = json.loads(side.read_text(encoding="utf-8-sig")) if side.exists() else {}
     names = {"Speed_ms":"Speed", "Incidents":"PlayerCarMyIncidentCount",
              "LonAccel":"LongAccel", "LastLapTime":"LapLastLapTime"}
     with path.open(encoding="utf-8-sig", newline="") as stream:
@@ -103,22 +134,36 @@ def read_csv(path):
     data = {k:v for k,v in data.items() if not np.isnan(v).all()}
     if not data:
         raise ValueError("Leere CSV")
+    meta = session_metadata(path)
+    meta["units"] = dict.fromkeys(data,"")
+    if "SessionTime" in data and len(data["SessionTime"])>1:
+        step = np.nanmedian(np.diff(data["SessionTime"]))
+        if step>0:
+            meta["hz"] = max(1,round(1/step))
+    return meta, data
+
+
+def session_metadata(path):
+    side = path.with_name("session_meta.json")
+    info = json.loads(side.read_text(encoding="utf-8-sig")) if side.exists() else {}
     # Keep CSV names separate from verified simulator track/car keys.
     meta = dict(car=info.get("car_name") or "CSV ohne Fahrzeug",
                 track=info.get("track_key") or path.parent.name,
                 TrackDisplayName=info.get("track_name") or path.parent.name,
                 TrackConfigName=info.get("track_config_name") or "",
                 sessions=[info.get("session_type") or "CSV"],
-                setup={}, units=dict.fromkeys(data,""), hz=10)
+                setup=info.get("setup") or {}, splits=info.get("splits") or [],
+                session={k:str(v) for k,v in (info.get("session") or {}).items()},
+                hz=10)
     for k,v in info.get("recording_context",{}).items():
         if k.startswith(("DriverSetup","Track","BuildVersion","DriverCarVersion")):
             meta[k] = str(v)
-    return meta, data
+    return meta
 
 
 def read(path):
     path = Path(path)
-    return read_ibt(path) if path.suffix.lower() == ".ibt" else read_csv(path)
+    return read_ibt(path) if path.suffix.lower() == ".ibt" else read_session(path)
 
 
 def summarize(meta, d):
@@ -167,9 +212,8 @@ def summarize(meta, d):
         entry = dict(i=int(i), j=int(j), start=float(crossings[n]),
                      lap=int(d["Lap"][i+1]) if np.isfinite(d["Lap"][i+1]) else n+1,
                      time=round(float(elapsed),4), reason=", ".join(reasons))
-        for key in ("FuelLevel","TrackTempCrew","AirTemp","dcBrakeBias","dcABS",
-                    "dcTractionControl","TrackWetness","PlayerCarWeightPenalty",
-                    "PlayerCarPowerAdjust"):
+        for key in ("FuelLevel","TrackTempCrew","AirTemp","TrackWetness",
+                    "PlayerCarWeightPenalty","PlayerCarPowerAdjust",*ADJUSTMENTS):
             if key in d and np.isfinite(d[key][i]):
                 entry[key] = round(float(d[key][i]),3)
         if not reasons:
@@ -178,6 +222,10 @@ def summarize(meta, d):
                 entry["used"] = round(float(d["FuelLevel"][i]-d["FuelLevel"][j]),3)
             split = np.interp(np.arange(1,21)/21,x[seg],t[seg]-crossings[n])
             entry["sectors"] = np.diff(np.r_[0,split,elapsed]).round(4).tolist()
+            starts = [s for s in meta.get("splits",[]) if 0<s<1]
+            if starts:
+                split = np.interp(starts,x[seg],t[seg]-crossings[n])
+                entry["official"] = np.diff(np.r_[0,split,elapsed]).round(4).tolist()
         out.append(entry)
     return out
 
@@ -198,4 +246,5 @@ def metrics(d, seg, dt):
             h = d[k+"rideHeight"][seg]
             if np.isfinite(h).all():
                 result[k] = round(float(np.percentile(h,1)*1000),1)
+    result.update(lap_stats(d, seg, dt))
     return result

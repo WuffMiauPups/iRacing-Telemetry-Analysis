@@ -7,7 +7,7 @@ built on PySide6.
 ![Python](https://img.shields.io/badge/Python-3.10+-blue?logo=python&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?logo=windows)
 
-Logs every tick to CSV, maps the track on your first lap, and produces a
+Records every channel the sim publishes at 60 Hz, maps the track on your first lap, and produces a
 mini-sector heatmap, theoretical best lap, brake / throttle / steering
 variance per corner, and lap overlays when the session ends. The live tab
 shows the track, opponents, current-session sector deltas, car status, and
@@ -56,9 +56,10 @@ compare tab puts two sessions side by side.
 
 ### Data logging (always on)
 
-- **Detailed CSV** (`telemetry_detailed.csv`) 40 channels at 10 Hz: speed, throttle, brake, gear, RPM, steering angle + torque, position, class position, current / last / best lap times, gaps ahead / behind, incidents, fuel level & usage, lateral / longitudinal acceleration, yaw / pitch / roll, velocity XYZ, oil temp & pressure, water temp, voltage, session flags, pit status, delta-to-best-lap.
+- **All-channel recording** (`channels/`) every variable in the sim's live memory at the full 60 Hz, including the per-car arrays of all opponents and the 360 Hz steering torque. Compressed, lossless, one file per minute. The Data Center reads it like an IBT file.
+- **Detailed CSV** (`telemetry_detailed.csv`) 60 channels at 60 Hz for the Analyze and Compare tabs: speed, throttle, brake, gear, RPM, steering angle + torque, position, class position, current / last / best lap times, gaps ahead / behind, incidents, fuel level & usage, lateral / longitudinal acceleration, yaw / pitch / roll, velocity XYZ, oil temp & pressure, water temp, voltage, session flags, pit status, delta-to-best-lap.
 - **Lap summary CSV** (`lap_summary.csv`) per-lap aggregated stats: lap time, position change, fuel used, avg / max speed, gear shifts.
-- **session_meta.json** track key, car name, session type, start time. Written once at session start so post-session tools can reload the track layout without an iRacing connection.
+- **session_meta.json** track key, car name, session type, start time, official sector boundaries, car setup and the car / weekend data of the session header. No driver names or IDs. Written once at session start so post-session tools can reload the track layout without an iRacing connection.
 - **Continuous lap numbering** handles iRacing's lap-counter resets in Practice mode.
 
 ---
@@ -80,7 +81,8 @@ time missing.
 
 ### Live sector times
 
-A sector boundary is almost never hit exactly on a 10 Hz sample, so the
+A sector boundary is almost never hit exactly on a sample (the live
+display updates at 10 Hz), so the
 crossing time is linearly interpolated between the two samples either side
 of it, on the sim's session clock. Replayed against recorded sessions the
 three sectors add up to the official lap time within a few milliseconds.
@@ -210,7 +212,8 @@ Start iRacing first. The Live tab populates within a second of going
 on-track. Close iRacing when you're done with a session — the tool
 auto-finalizes after 5 seconds. Your session's folder will contain:
 
-- `telemetry_detailed.csv` — 10 Hz tick data (every channel)
+- `channels/` — every live channel at 60 Hz (compressed)
+- `telemetry_detailed.csv` — 60 Hz tick data for the analysis tabs
 - `lap_summary.csv` — one row per completed lap
 - `session_meta.json` — track, car, session type, start time
 - `session_summary.txt` — human-readable summary
@@ -261,7 +264,12 @@ gui/
 
 telemetry/
   connection.py            Shared-memory interface, non-blocking check_connection
-  data_logger.py           10 Hz CSV writers + per-lap aggregation
+  tick_source.py           Gap-free 60 Hz reader for the shared memory
+  recorder.py              Feeds each tick to CSV, archive and track mapper
+  channel_archive.py       Compressed recording of every channel + reader
+  channels.py / .json      Catalogue of all 334 channels found in IBT files
+  lap_stats.py             Per-lap figures from tyres, brakes, dampers, engine, ...
+  data_logger.py           60 Hz CSV writers + per-lap aggregation
   lap_analysis.py          Post-session PNG generation + CLI re-analysis
   lap_data.py              Pure data helpers shared by GUI + PNG paths, lap times from ticks
   mini_sectors.py          21-sector interpolation + theoretical-best math
@@ -284,6 +292,7 @@ tests/
   test_pure_functions.py
   test_session_compare.py  Pure-function tests for the Compare data layer
   test_timing_math.py      Sector times, gaps, pace filter, lap times, logger
+  test_recording.py        Shared memory -> recording -> Data Center (fake sim)
   test_lap_plot_zoom.py    Overlay zoom (PySide6, offscreen)
 
 track_db/                  Per-track layout JSON (checked in; small and reusable)
@@ -296,8 +305,9 @@ race_logs/                 (gitignored) Per-session output folders
 
 ```
 iRacing (shared memory)
-  └─► IRacingConnection (non-blocking polling)
-        └─► TelemetryWorker (QThread, 10 Hz)
+  └─► TickReader (thread, copies every 60 Hz tick into a queue)
+        └─► TelemetryWorker (QThread, empties the queue 10 times per second)
+              ├─► ChannelRecorder ─► race_logs/<session>/channels/*.npz
               ├─► DataLogger  ──► race_logs/<session>/telemetry_detailed.csv
               │                   race_logs/<session>/lap_summary.csv
               │                   race_logs/<session>/session_meta.json
@@ -326,9 +336,11 @@ German.
 
 ## Limitations / known issues
 
-- **Tire data unavailable** — iRacing blocks external software from reading
-  live tire temperatures and wear. Data is only available when stationary
-  in the pit box.
+- **Disk space** — one hour of driving takes roughly 110 MB of CSV plus
+  70 MB of channel files, more with a full grid.
+- **Tire data is limited** — carcass temperature and wear only update in the
+  pit box. Pressure and surface temperature are recorded as the sim
+  publishes them, which in live memory may be less than in an IBT file.
 - **Formula-car focus** — ABS / traction control indicators are
   intentionally not logged (the target car is a Formula without driver
   aids).
@@ -341,7 +353,8 @@ German.
 - **Hard-kill shutdown** — closing the terminal window with the X button
   on Windows does NOT reliably trigger Python's `finally` blocks. The
   QThread's graceful shutdown handles the "iRacing closed" case; the
-  "close terminal mid-session" case may skip finalization.
+  "close terminal mid-session" case may skip finalization and lose up to
+  the last minute of the all-channel recording.
 
 ---
 

@@ -10,7 +10,7 @@ from telemetry.timing import TimingMonitor
 from telemetry.session import SessionMonitor
 from telemetry.track_map import TrackMapper
 from telemetry.track_db import get_track_key, load_sector_splits
-from telemetry.data_logger import DataLogger
+from telemetry.recorder import SessionRecorder
 from telemetry.session_summary import generate_session_summary
 from telemetry.lap_analysis import generate_lap_analysis
 from telemetry.pit_window import compute_pit_window
@@ -110,7 +110,8 @@ def main():
     session_type = _detect_session_type(conn)
 
     session_dir = _create_session_dir(track_name, session_type)
-    data_logger = DataLogger(session_dir)
+    recorder = SessionRecorder(session_dir, track_mapper)
+    data_logger = recorder.logger
     print(f"Logging nach: {session_dir}")
 
     last_display_time = 0
@@ -130,10 +131,13 @@ def main():
         'tire_data': None,
     }
 
+    conn.start_reader()
     try:
         with Live(renderer.render(), console=renderer.console, refresh_per_second=2, screen=True) as live:
             while True:
                 now = time.time()
+                recorder.process(conn, gap_ahead=cached_gap_ahead,
+                                 gap_behind=cached_gap_behind)
                 conn.check_connection()
                 map_window.ensure_running()
 
@@ -146,33 +150,13 @@ def main():
                     conn.refresh_session_data()
                     last_session_refresh = now
 
-                # --- Fast telemetry (10Hz) ---
+                # --- Track map (10 Hz; recording happens in recorder.process) ---
                 if on_track and player_idx is not None:
-
-                    # CSV logging — every tick with all telemetry
-                    data_logger.log_tick(conn, player_idx,
-                                        gap_ahead=cached_gap_ahead,
-                                        gap_behind=cached_gap_behind)
-
-                    # Track map recording
                     if not track_mapper.mapping_complete:
-                        lap_dist_pcts = conn.get('CarIdxLapDistPct')
-                        try:
-                            player_pct = lap_dist_pcts[player_idx] if lap_dist_pcts else None
-                        except (IndexError, TypeError):
-                            player_pct = None
-                        speed = conn.get('Speed')
-                        yaw_north = conn.get('YawNorth')
-                        if yaw_north is None:
-                            yaw_north = conn.get('Yaw')
-
-                        if player_pct is not None and speed is not None and yaw_north is not None:
-                            track_mapper.record_tick(player_pct, speed, yaw_north)
-
-                            if track_mapper.try_finish_mapping() and not track_saved:
-                                if track_key:
-                                    track_mapper.save_to_db(track_key)
-                                    track_saved = True
+                        if track_mapper.try_finish_mapping() and not track_saved:
+                            if track_key:
+                                track_mapper.save_to_db(track_key)
+                                track_saved = True
 
                         coverage = track_mapper.check_coverage()
                         map_window.update_data(None, [], mapping_progress=coverage)
@@ -274,8 +258,11 @@ def main():
     finally:
         # Generate session summary before closing
         try:
+            recorder.process(conn, gap_ahead=cached_gap_ahead,
+                             gap_behind=cached_gap_behind)
             data_logger.flush_pending_lap()
             lap_data = data_logger.get_lap_data()
+            recorder.close()  # complete files before analysing them
             if lap_data:
                 summary_path = generate_session_summary(
                     session_dir, lap_data,
@@ -303,7 +290,6 @@ def main():
         except Exception as e:
             print(f"Fehler bei Rundenanalyse: {e}")
 
-        data_logger.close()
         map_window.stop()
         conn.shutdown()
 

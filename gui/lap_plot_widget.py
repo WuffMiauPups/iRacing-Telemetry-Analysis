@@ -29,7 +29,8 @@ from PySide6.QtCore import Signal, Qt, QRect, QPoint
 
 from telemetry.lap_data import (
     CHANNELS,
-    load_and_group_laps,
+    drop_fragments,
+    load_with_metadata,
     resample_lap,
     find_best_lap,
     get_lap_times,
@@ -42,9 +43,9 @@ BEST_COLOR = '#00FF66'
 BG_FIG = '#1a1a2e'
 BG_AX = '#16213e'
 
-# Points per lap and channel. Raw data is ~10 Hz (roughly 1000 samples per
-# lap), so this keeps every sample visible when zoomed into a single corner.
-PLOT_POINTS = 2000
+# Points per lap and channel. At 60 Hz a lap has roughly 6000 samples; this
+# keeps about one point per metre without making zooming sluggish.
+PLOT_POINTS = 4000
 
 X_FULL = (0.0, 100.0)     # track position in %
 MIN_ZOOM_WIDTH = 0.3      # narrowest x-window in % of the lap
@@ -134,11 +135,8 @@ class LapPlotWidget(QWidget):
             {'lap_nums': [...sorted...], 'lap_times': {...}, 'best_lap': int|None}
         or None if there was nothing plottable.
         """
-        laps_raw = load_and_group_laps(_csv_path(session_dir))
-        if not laps_raw:
-            return None
-
-        valid = {k: v for k, v in laps_raw.items() if len(v) > 50 and k >= 0}
+        laps_raw, lap_meta, _ = load_with_metadata(_csv_path(session_dir))
+        valid = drop_fragments(laps_raw, lap_meta)
         if not valid:
             return None
 

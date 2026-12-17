@@ -1,7 +1,7 @@
 """Telemetry worker for the PySide6 GUI.
 
-Runs the 10 Hz iRacing polling loop in its own QThread, builds a snapshot
-dict each tick, and emits it as a Qt signal for GUI consumption. The loop
+Runs in its own QThread. Ten times per second it records all sim ticks (60 Hz)
+that arrived meanwhile, builds one snapshot dict, and emits it for the GUI. The loop
 logic is lifted from main.py and adapted so the worker can shut down
 responsively.
 """
@@ -19,7 +19,7 @@ from telemetry.timing import TimingMonitor
 from telemetry.session import SessionMonitor
 from telemetry.track_map import TrackMapper
 from telemetry.track_db import get_track_key, load_sector_splits
-from telemetry.data_logger import DataLogger
+from telemetry.recorder import SessionRecorder
 from telemetry.session_summary import generate_session_summary
 from telemetry.lap_analysis import generate_lap_analysis
 from telemetry.session_meta import write_session_meta
@@ -78,6 +78,7 @@ class TelemetryWorker(QObject):
         self.timing = None
         self.session = None
         self.track_mapper = None
+        self.recorder = None
         self.data_logger = None
 
         self._track_name = 'Unknown'
@@ -133,7 +134,9 @@ class TelemetryWorker(QObject):
         self._session_dir = _create_session_dir(self._track_name, self._session_type)
         write_session_meta(self._session_dir, self.conn, _track_key,
                             self._track_name, self._session_type)
-        self.data_logger = DataLogger(self._session_dir)
+        self.recorder = SessionRecorder(self._session_dir, self.track_mapper)
+        self.conn.start_reader()
+        self.data_logger = self.recorder.logger
         self._track_key = _track_key
         # All-time PB at this track (scanned once at session start).
         try:
@@ -163,9 +166,11 @@ class TelemetryWorker(QObject):
     def _shutdown(self):
         # Session summaries (mirrors main.py finally block).
         if self.data_logger is not None and self._session_dir is not None:
+            self._record_ticks()
             try:
                 self.data_logger.flush_pending_lap()
                 lap_data = self.data_logger.get_lap_data()
+                self.recorder.close()  # complete files before analysing them
                 if lap_data:
                     generate_session_summary(
                         self._session_dir, lap_data,
@@ -175,10 +180,6 @@ class TelemetryWorker(QObject):
                     generate_lap_analysis(self._session_dir)
             except Exception as e:
                 print(f"[worker] Summary generation failed: {e}")
-            try:
-                self.data_logger.close()
-            except Exception:
-                pass
 
         if self.conn is not None:
             try:
@@ -193,6 +194,7 @@ class TelemetryWorker(QObject):
         disconnect_at = None  # set when iRacing drops; reset on reconnect
         while not self._stop:
             now = time.time()
+            self._record_ticks()
             try:
                 is_connected = self.conn.check_connection()
             except Exception:
@@ -236,6 +238,10 @@ class TelemetryWorker(QObject):
 
             time.sleep(config.TICK_RATE)
 
+    def _record_ticks(self):
+        self.recorder.process(self.conn, gap_ahead=self._cached_gap_ahead,
+                              gap_behind=self._cached_gap_behind)
+
     def _build_snapshot(self, on_track, player_idx):
         """Build one snapshot dict from the current iRacing state."""
         snap = {
@@ -265,29 +271,12 @@ class TelemetryWorker(QObject):
         if not (on_track and player_idx is not None):
             return snap
 
-        # CSV logging at 10 Hz
-        try:
-            self.data_logger.log_tick(self.conn, player_idx,
-                                      gap_ahead=self._cached_gap_ahead,
-                                      gap_behind=self._cached_gap_behind)
-        except Exception:
-            pass
-
-        # Track mapping (first lap only)
+        # Track mapping (first lap only, fed by the recorder)
         if not self.track_mapper.mapping_complete:
-            lap_dist_pcts = self.conn.get('CarIdxLapDistPct')
-            try:
-                player_pct = lap_dist_pcts[player_idx] if lap_dist_pcts else None
-            except (IndexError, TypeError):
-                player_pct = None
-            speed = self.conn.get('Speed')
-            yaw_north = self.conn.get('YawNorth') or self.conn.get('Yaw')
-            if player_pct is not None and speed is not None and yaw_north is not None:
-                self.track_mapper.record_tick(player_pct, speed, yaw_north)
-                if self.track_mapper.try_finish_mapping() and not self._track_saved:
-                    if self._track_key:
-                        self.track_mapper.save_to_db(self._track_key)
-                        self._track_saved = True
+            if self.track_mapper.try_finish_mapping() and not self._track_saved:
+                if self._track_key:
+                    self.track_mapper.save_to_db(self._track_key)
+                    self._track_saved = True
             snap['map_status'] = f"Erfasse … {self.track_mapper.coverage_pct}% Abdeckung"
 
         # Map: track outline + live cars

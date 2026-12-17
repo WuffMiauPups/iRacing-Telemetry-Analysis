@@ -134,7 +134,7 @@ class ComparePlotWidget(QWidget):
         if a_pcts is None or b_pcts is None:
             return
 
-        # Both are already 500 evenly spaced points in [0, 100]; align B to A's
+        # Both are already evenly spaced points in [0, 100]; align B to A's
         # grid defensively in case resample_lap picks slightly different bounds.
         b_speed_on_a = np.interp(a_pcts, b_pcts, b_speed)
 

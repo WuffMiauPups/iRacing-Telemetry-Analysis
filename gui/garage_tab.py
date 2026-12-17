@@ -11,6 +11,8 @@ from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QTableWidget,
     QAbstractItemView,QFileDialog,QCheckBox,QSpinBox,QPlainTextEdit,QMessageBox)
 
 from telemetry.garage import connect,scan,detail,comparable,pace
+from telemetry import channels
+from telemetry.lap_stats import LABELS
 from telemetry.engineering import exits,lap_data,warnings_for,pair_exits
 from gui.engineering_plot import EngineeringPlot
 from telemetry.tyre_report import tyre_report
@@ -215,7 +217,10 @@ class GarageTab(QWidget):
         self.zones = table(["Bremse % Strecke","Min km/h","Überl. s","Lenkung °","95 % nach s","Lupfer pp","Δ 95 % s","Δ Lupfer pp"])
         self.config = table(["Parameter","A","B"])
         self.splits = table(["Abschnitt","A s","B s","B − A s","Σ Δ s"])
-        self.channels = table(["Kanal","Einheit","A","B","Min B","Max B","Änderungen B"])
+        self.channels = table(["Kanal","Gruppe","Einheit","A","B","Min B","Ø B","Max B","Änderungen B","Beschreibung"])
+        self.catalogue = channels.load()
+        self.channelinfo = label()
+        self.session = table(["Feld","A","B"])
         self.chart = EngineeringPlot()
         self.lapinfo = label()
         self.paceinfo = label()
@@ -227,8 +232,8 @@ class GarageTab(QWidget):
         self.tabs.addTab(self.chart,"Kurven")
         self.page("Exits",self.zoneinfo,self.zones)
         self.page("Setup",label("IBT-Momentaufnahme pro Datei. Messwerte wie Fahrzeughöhe können auch durch die Tankfüllung abweichen."),self.only_diff,self.config)
-        self.page("21 Sektoren",label("21 gleich lange Abschnitte der gewählten Runden. Positive Werte bedeuten Zeitverlust für B."),self.splits)
-        self.page("Kanäle",label("B zeigt Rohwerte der gewählten Runde. Null Änderungen können ein konstantes Signal oder einen eingefrorenen Wert bedeuten. Arrays werden nur aufgelistet."),self.channels)
+        self.page("21 Sektoren",label("21 gleich lange Abschnitte der gewählten Runden. Am Ende der Tabelle stehen die offiziellen Sektoren der Strecke. Positive Werte bedeuten Zeitverlust für B."),self.splits)
+        self.page("Kanäle",self.channelinfo,self.channels)
         self.note = QPlainTextEdit()
         self.note.setPlaceholderText("Z. B. B · Raidillon hinten leicht · Pouhon bewusst gelupft · frische Slicks")
         self.page("Notiz",label("Lokal pro Aufzeichnung gespeichert. Beschreibe besonders das Heck beim Gasgeben, Kerbs, Reifenalter und Verkehr."),self.note)
@@ -241,6 +246,7 @@ class GarageTab(QWidget):
         self.pit_info = label()
         self.pit_values = table(["Session s","Runde","Ort","Rad","Mitte","Neuer Wert"])
         self.page("Reifen",self.tyre_info,self.wheels,self.pit_info,self.pit_values)
+        self.page("Session",label("Fahrzeug-, Strecken- und Sessiondaten aus dem Kopf der Aufzeichnung. Fahrernamen und Kennungen werden nicht übernommen."),self.session)
         self.kind.currentTextChanged.connect(self.filter)
         self.clean.toggled.connect(self.filter)
         self.delay = QTimer(self,singleShot=True,interval=180)
@@ -399,7 +405,7 @@ class GarageTab(QWidget):
         m = item["meta"]
         self.title.setText(f"{m.get('CarScreenName',m['car'])}   /   {m['TrackDisplayName']}   {m['TrackConfigName']}")
         self.desc.setText(f"{item['date']}   ·   {item['mode']}   ·   {m.get('DriverSetupName') or 'ohne Setup'}   ·   "
-                          f"{m.get('DriverSetupLoadTypeName','CSV')}   ·   {m['hz']} Hz {'(nominal)' if item['kind']=='CSV' else ''}   ·   "
+                          f"{m.get('DriverSetupLoadTypeName','CSV')}   ·   {m['hz']} Hz {'(nominal)' if item['kind']=='CSV' and m['hz']<60 else ''}   ·   "
                           f"Build {m.get('BuildVersion') or '—'}")
         self.desc.setToolTip(item["path"])
         self.refresh()
@@ -434,7 +440,7 @@ class GarageTab(QWidget):
         if not p:
             return
         fields = ["lap","time","reason","FuelLevel","used","TrackTempCrew","AirTemp","trail","lock",
-                  "vmax","full","abs_s","dcBrakeBias","dcABS","dcTractionControl","LF","RF","LR","RR"]
+                  "vmax","full","abs_s","LF","RF","LR","RR",*LABELS]
         try:
             with open(p,"x",encoding="utf-8-sig",newline="") as f:
                 w = csv.writer(f,delimiter=";")
@@ -494,14 +500,17 @@ class GarageTab(QWidget):
             self.setup_diff()
         elif tab==5:
             rows = []
-            if self.current():
+            paired = comparable(self.a,self.b) and self.alap
+            for key,prefix in (("sectors",""),("official","Offiziell ")):
                 acc = 0
-                paired = comparable(self.a,self.b) and self.alap
-                for n,t in enumerate(self.current()["sectors"]):
-                    a = self.alap["sectors"][n] if paired else None
-                    if paired:
+                times = (self.current() or {}).get(key,[])
+                reference = self.alap.get(key,[]) if paired else []
+                matched = len(reference)==len(times)
+                for n,t in enumerate(times):
+                    a = reference[n] if matched else None
+                    if matched:
                         acc += t-a
-                    rows.append((n+1,fmt(a,3),fmt(t,3),fmt(t-a,3) if paired else "—",fmt(acc,3) if paired else "—"))
+                    rows.append((f"{prefix}{n+1}",fmt(a,3),fmt(t,3),fmt(t-a,3) if matched else "—",fmt(acc,3) if matched else "—"))
             fill(self.splits,rows)
         elif tab==9:
             self.tyres()
@@ -515,16 +524,32 @@ class GarageTab(QWidget):
             except (OSError,ValueError):
                 raw = {}
             rows = []
-            for key in sorted(a.keys()|b.keys()):
+            # Per-car arrays and our own values never appear in disk recordings.
+            # The plain CSV uses names of its own.
+            unknown = [] if "SessionTick" not in b else [
+                k for k in b.keys()-self.catalogue.keys()
+                if channels.group(k) not in ("Alle Autos","Abstände")]
+            self.channelinfo.setText(
+                f"B liefert {len(b)} Kanäle, der Katalog kennt {len(self.catalogue)}."
+                + (f" {len(unknown)} davon stehen nicht im Katalog." if unknown else "")
+                + " Werte der gewählten Runde in Rohform. Null Änderungen können ein konstantes Signal oder einen "
+                "eingefrorenen Wert bedeuten. Bei Kanälen mit mehreren Werten je Messung gilt die Statistik für alle zusammen.")
+            for key in sorted(a.keys()|b.keys(),key=lambda k:(channels.group(k),k)):
                 vals = raw.get(key)
-                stats = ("—","—","—")
+                stats = ("—","—","—","—")
                 if vals is not None:
+                    changes = int(np.count_nonzero(np.diff(vals,axis=0)))
                     vals = vals[np.isfinite(vals)]
                     if len(vals):
-                        stats = (fmt(vals.min(),4),fmt(vals.max(),4),int(np.count_nonzero(np.diff(vals))))
-                rows.append((key,b.get(key,a.get(key)),"ja" if key in a else "—",
-                             "ja" if key in b else "—",*stats))
+                        stats = (fmt(vals.min(),4),fmt(vals.mean(dtype=float),4),fmt(vals.max(),4),changes)
+                rows.append((key,channels.group(key),b.get(key,a.get(key)),"ja" if key in a else "—",
+                             "ja" if key in b else "—",*stats,
+                             self.catalogue.get(key,{}).get("desc","")))
             fill(self.channels,rows)
+        elif tab==10:
+            a = self.a["meta"].get("session",{}) if self.a else {}
+            b = self.b["meta"].get("session",{})
+            fill(self.session,[(k,a.get(k,"—"),b.get(k,"—")) for k in sorted(a.keys()|b.keys())])
 
     def setup_diff(self,*_):
         if not self.b or "meta" not in self.b:
@@ -564,10 +589,11 @@ class GarageTab(QWidget):
         keys = {"n":"Runden","best":"Bestzeit","time":"Median","mad":"MAD · s","vmax":"Vmax · km/h",
                 "trail":"Bremsen + Lenken · s","full":"Vollgas · %","abs_s":"ABS aktiv · s",
                 "FuelLevel":"Sprit am Rundenanfang · l","used":"Verbrauch · l","TrackTempCrew":"Strecke · °C",
-                "dcBrakeBias":"Bremsbalance · %","dcABS":"ABS-Stufe","dcTractionControl":"TC-Stufe",
-                **{k:f"{k} Bodenfreiheit · P1 mm" for k in ("LF","RF","LR","RR")}}
+                **{k:f"{k} Bodenfreiheit · P1 mm" for k in ("LF","RF","LR","RR")},**LABELS}
         rows = []
         for k,title in keys.items():
+            if k not in a and k not in b:
+                continue
             f = clock if k in ("time","best") else lambda x:fmt(x,0 if k=="n" else 3)
             rows.append((title,f(a.get(k)),f(b.get(k)),fmt(b[k]-a[k],3) if k in a and k in b else "—"))
         fill(self.pace,rows)
@@ -605,8 +631,8 @@ class GarageTab(QWidget):
         fill(self.wheels,[])
         fill(self.pit_values,[])
         self.pit_info.setText("")
-        if self.b["kind"]!="IBT":
-            self.tyre_info.setText("Für die Reifenanalyse bitte eine IBT-Datei wählen.")
+        if "LFtempM" not in self.b["meta"]["units"]:
+            self.tyre_info.setText("Diese Aufzeichnung enthält keine Reifenkanäle.")
             return
         lap = self.current()
         try:
