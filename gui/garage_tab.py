@@ -14,6 +14,27 @@ from telemetry.garage import connect,scan,detail,comparable,pace
 from telemetry.engineering import exits,lap_data,warnings_for,pair_exits
 from gui.engineering_plot import EngineeringPlot
 from telemetry.tyre_report import tyre_report
+from telemetry.sfl_model import CAR, TRACK
+from telemetry.sfl_report import report
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QDesktopServices
+from datetime import datetime
+
+
+class SimulationJob(QThread):
+    def __init__(self, path, output):
+        super().__init__()
+        self.path = Path(path)
+        self.output = output
+        self.error = None
+
+    def run(self):
+        try:
+            self.output.parent.mkdir(exist_ok=True, parents=True)
+            report(self.path.parent, self.path, self.output)
+        except Exception as exc:
+            self.error = str(exc)
+
 
 
 def fmt(value, digits=2):
@@ -180,7 +201,10 @@ class GarageTab(QWidget):
         self.skip.setToolTip("Die ersten vollständigen Runden pro Datei aus der Pace-Wertung nehmen. Keine automatische Reifenerkennung.")
         self.skip.setSuffix(" auslassen")
         self.export = button("Runden-CSV…",self.save_csv)
-        row(work,self.lap,self.skip,self.export)
+        self.job = None
+        self.simulate = button("SFL simulieren",self.run_simulation)
+        self.simulate.setToolTip("Prognose aus Fixed-Dateien derselben Version gegen die ausgewählte Aufzeichnung testen")
+        row(work,self.lap,self.skip,self.export,self.simulate)
         self.tabs = QTabWidget()
         work.addWidget(self.tabs)
         split.addWidget(right)
@@ -293,6 +317,8 @@ class GarageTab(QWidget):
         if self.worker:
             self.worker.requestInterruption()
             self.worker.wait()
+        if self.job is not None:
+            self.job.wait()
         self.db.close()
 
     def reload(self):
@@ -356,6 +382,9 @@ class GarageTab(QWidget):
         self.note.blockSignals(False)
         self.pin.setEnabled(item.get("kind")=="IBT" and "meta" in item)
         self.export.setEnabled(bool(item.get("laps")))
+        meta = item.get("meta",{})
+        self.simulate.setVisible(item.get("kind")=="IBT" and meta.get("car")==CAR
+                                 and meta.get("track")==TRACK and bool(valid))
         self.tabs.setEnabled("meta" in item)
         self.tabs.setVisible("meta" in item)
         if "meta" not in item:
@@ -597,3 +626,26 @@ class GarageTab(QWidget):
         message = ("Kein neuer Restprofilwert. Verschleiß unbekannt." if not wear else
                    "Restprofil ist ein Messwert zum jeweiligen Zeitpunkt. Kein Rückschluss auf späteren Verschleiß.")
         self.pit_info.setText("Gesamte Datei B · Nur beobachtete Wertänderungen in der Reifenmitte. "+message)
+
+    def run_simulation(self):
+        if self.job is not None or not self.b:
+            return
+        name = datetime.now().strftime("SFL-%Y%m%d-%H%M%S-%f.html")
+        self.job = SimulationJob(self.b["path"],Path(self.logs)/"simulations"/name)
+        self.simulate.setEnabled(False)
+        self.simulate.setText("Simuliere …")
+        self.job.finished.connect(self.simulation_finished)
+        self.job.start()
+
+    def simulation_finished(self):
+        job = self.job
+        self.job = None
+        job.deleteLater()
+        if self.closing:
+            return
+        self.simulate.setEnabled(True)
+        self.simulate.setText("SFL simulieren")
+        if job.error:
+            QMessageBox.warning(self,"SFL-Simulation",job.error)
+        elif not QDesktopServices.openUrl(QUrl.fromLocalFile(str(job.output.resolve()))):
+            QMessageBox.information(self,"Lokaler Bericht",str(job.output))

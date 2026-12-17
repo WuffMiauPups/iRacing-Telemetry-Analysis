@@ -1,0 +1,56 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SFL | Hockenheim GP</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;max-width:1120px;padding:32px 4%;background:#101b27;color:#edf4fd;font:16px/1.5 system-ui}header{color:#55dfca;font-weight:650;letter-spacing:2px;font-size:13px;border-top:3px solid;padding-top:16px}h1{font-size:clamp(26px,4vw,40px);margin:10px 0}h2{font-size:20px;margin-bottom:8px}p,small,footer{color:#b6c8d8}select{font:inherit;background:#20374a;color:white;padding:7px;border:1px solid #456076;border-radius:4px}section{display:flex;flex-wrap:wrap;gap:14px}article{background:#172a3b;padding:15px;flex:1;min-width:215px}article b{font-size:27px;display:block;font-variant-numeric:tabular-nums}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{padding:8px 5px;text-align:right;border-bottom:1px solid #304658}td:first-child,th:first-child{text-align:left}th{font-size:13px;color:#c5d6e5}svg{display:block;width:100%;background:#132335;touch-action:pan-y}#cursor{font-variant-numeric:tabular-nums;margin:10px 0;min-height:26px}details{margin-top:20px}summary{cursor:pointer}a{color:#64dece}.wrap{overflow:auto}footer{margin-top:24px;font-size:14px}
+</style>
+<header>SUPER FORMULA LIGHTS　 /　 HOCKENHEIM GP　 /　 MODELL 0.1</header>
+<h1>Wie gut trifft die Simulation das Ziel?</h1>
+<p id="sample"></p>
+<section><label>Referenz<br><select id="ref"><option value="all">Alle passenden Fixed-Runden</option><option value="earlier">Vorherige Datei am selben Tag</option></select></label>
+<label>Angenommene Aerowirkung<br><select id="scenario"><option value="1">50 %</option><option value="2" selected>100 % · Hauptmodell</option><option value="3">150 %</option></select></label></section>
+<p id="assumption"></p>
+<section id="cards"></section>
+<h2>Streckenverlauf</h2>
+<select id="metric"><option value="1">Tempo · km/h</option><option value="0">Zeit gegenüber Ziel · s</option><option value="2">Gierrate · °/s</option><option value="3">Querbeschleunigung · g</option></select>
+<div id="cursor"></div>
+<svg id="chart" viewBox="0 0 980 310"></svg>
+<small>Die Kurven zeigen punktweise Mediane. Fahre mit dem Zeiger über die Grafik. Die x-Achse zeigt die Rundenposition in Prozent.</small>
+<h2>Mittlerer absoluter Fehler über alle Zielrunden</h2>
+<div class="wrap"><table><thead><tr><th>Messgröße</th><th>Fixed unverändert</th><th>Simulation</th><th>Verbesserung</th></tr></thead><tbody id="errors"></tbody></table></div>
+<details open><summary>21 gleich lange Abschnitte · Zeit in Sekunden</summary>
+<div class="wrap"><table><thead><tr><th>Abschnitt</th><th>Fixed</th><th>Prognose</th><th>Ziel</th><th>Prognose − Ziel</th></tr></thead><tbody id="sectors"></tbody></table></div></details>
+<footer><b>Was das Modell leistet</b><p>Für jede Fixed-Runde wird die Geschwindigkeitsänderung längs der gefahrenen Linie berechnet. Die Eingaben bleiben gleich. Die Gierrate skaliert mit dem Tempo, die Querbeschleunigung mit dessen Quadrat. Das Modell sagt keine eigenständige Änderung der Lenkung, des Schwimmwinkels oder der Stabilität voraus.</p>
+<p>Der Aero Calculator liefert relative Trim-Werte. Die Umrechnung setzt eine gemeinsame lineare Skala bei gleichen Referenzhöhen voraus. Die drei Stufen sind eine Sensitivitätsanalyse, kein Konfidenzintervall. Die kleinere Referenzgruppe ändert nur die ausgewählten Fahrspuren. Die Leistungs- und Widerstandsschätzung bleibt aus allen Fixed-Runden. Die Mediane einzelner Abschnitte addieren sich nicht zwangsläufig zur Medianrunde.</p>
+<p>Fehlende Effekte umfassen Heave-Feder, Spur, Bremsbalance, Tankgewicht, Wind, Verkehr und Reifenalter. Aus einem Rennen lässt sich die Ursache eines Unterschieds nicht isolieren. <a href="https://s100.iracing.com/wp-content/uploads/2024/03/Super-Formula-Lights_Manual_V1.pdf#page=12">iRacing-Handbuch · Aero Calculator</a></p></footer>
+<script>
+const data=__DATA__, el=id=>document.getElementById(id), actual=data.actual, colors=['#a2b3c9','#ffb062','#5ce4cd'], names=['Fixed','Prognose','Ziel'];
+const fmt=(x,n=3)=>x.toFixed(n).replace('.',','), signed=(x,n=3)=>(x>0?'+':'')+fmt(x,n);
+const clock=t=>Math.floor(t/60)+':'+fmt(t%60).padStart(6,'0');
+let curves,unit;
+if(!data.earlier)el('ref').options[1].disabled=true;
+function row(cells){return '<tr>'+cells.map(c=>'<td>'+c+'</td>').join('')+'</tr>'}
+function render(){
+ const pool=data[el('ref').value],i=+el('scenario').value,m=pool[i],base=pool[0],fac=i/2;
+ el('sample').textContent=data.sessions+' Fixed-Dateien für die Kalibrierung · '+m.laps+' simulierte Runden · '+actual.laps+' Zielrunden ('+data.kept.join(', ')+')';
+ el('assumption').textContent='Modellannahme gegenüber Fixed bei gleichem Tempo und Referenzhöhe: Widerstand '+signed(data.params[2]*100*fac,1)+' %, Abtrieb '+signed(data.params[3]*100*fac,1)+' %.';
+ el('cards').innerHTML=[['Medianzeit',clock(m.lap),'Ziel '+clock(actual.lap)+' · '+signed(m.lap-actual.lap)+' s'],['Median der Höchstwerte',fmt(m.top,2)+' km/h','Ziel '+fmt(actual.top,2)+' · '+signed(m.top-actual.top,2)+' km/h'],['Tempo · mittlerer Fehler',fmt(m.mae[1],2)+' km/h','Fixed unverändert '+fmt(base.mae[1],2)+' km/h']].map(([a,b,c])=>'<article>'+a+'<b>'+b+'</b><small>'+c+'</small></article>').join('');
+ el('errors').innerHTML=['Rundenzeit · s','Tempo · km/h','Gierrate · °/s','Querbeschleunigung · g'].map((s,k)=>{let a=k?base.mae[k]:base.lap_mae,b=k?m.mae[k]:m.lap_mae;return row([s,fmt(a),fmt(b),a?signed(100*(1-b/a),1)+' %':'—'])}).join('');
+ el('sectors').innerHTML=actual.sector.map((v,j)=>row([j+1,fmt(base.sector[j]),fmt(m.sector[j]),fmt(v),signed(m.sector[j]-v)])).join('');
+ const k=+el('metric').value;
+ curves=[base,m,actual].map(p=>p.profile[k].map((v,j)=>v-(k?0:actual.profile[0][j])));
+ unit=['s','km/h','°/s','g'][k];
+ const lo=Math.min(...curves.flat()),hi=Math.max(...curves.flat()),X=j=>70+890*j/(curves[0].length-1),Y=y=>272-245*(y-lo)/(hi-lo||1);
+ let svg='';
+ for(let j=0;j<=5;j++){const v=lo+(hi-lo)*j/5;svg+='<path stroke="#304658" d="M70 '+Y(v)+'h890"/><text fill="#bfd0dd" x="6" y="'+(Y(v)+4)+'">'+fmt(v,k===1?0:2)+'</text><text fill="#bfd0dd" x="'+(59+j*178)+'" y="299">'+j*20+'</text>'}
+ curves.forEach((v,j)=>svg+='<polyline fill="none" stroke="'+colors[j]+'" stroke-width="2" points="'+v.map((y,l)=>X(l).toFixed(2)+','+Y(y).toFixed(2)).join(' ')+'"/>');
+ el('chart').innerHTML=svg+'<path id="guide" stroke="#fff" stroke-dasharray="4 4"/>';point(.42);
+}
+function point(f){
+ const j=Math.round(f*(curves[0].length-1));
+ el('guide').setAttribute('d','M'+(70+890*f)+' 18v260');
+ el('cursor').innerHTML=fmt(100*f,1)+' %　'+curves.map((v,k)=>'<span style="color:'+colors[k]+'">'+names[k]+' '+fmt(v[j],unit==='s'?3:2)+'</span>').join('　')+' '+unit;
+}
+el('chart').onpointermove=e=>{let b=el('chart').getBoundingClientRect();point(Math.max(0,Math.min(1,((e.clientX-b.left)*980/b.width-70)/890)))};
+for(let id of ['ref','metric','scenario'])el(id).onchange=render;
+render();
+</script></html>
