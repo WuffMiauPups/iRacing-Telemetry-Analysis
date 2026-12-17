@@ -5,7 +5,8 @@ from pathlib import Path
 
 import numpy as np
 
-from telemetry.sfl_model import forecast, profiles, GRID
+from telemetry.sfl_model import forecast, header
+from telemetry.sfl_chassis import pool, ideal, predict_body, extended, assess
 
 
 def summary(curves):
@@ -45,10 +46,16 @@ def compare(f, observations):
 
 def report(root, path, output):
     prediction = forecast(Path(root), Path(path))
-    # Target telemetry is read only after the entire scenario array exists.
-    data = compare(prediction, list(profiles(Path(path))))
+    target = header(path)
+    arrays, labels, same = pool(root, target, Path(path))
+    pred = predict_body(arrays[same], prediction, prediction["reference"], target)
+    observations = list(extended(path))
+    data = compare(prediction, observations)
+    data["body"] = assess(pred, np.stack([r for _,r in observations]), target)
+    data["ideal"] = ideal(arrays, labels)
+    data["matched"] = ideal(arrays[same], labels[same])
     template = Path(__file__).with_name("sfl_report.html").read_text(encoding="utf-8-sig")
-    html = template.replace("__DATA__",json.dumps(data, allow_nan=False))
+    html = template.replace("__DATA__",json.dumps(data, allow_nan=False).replace("<", r"\u003c"))
     with Path(output).open("x", encoding="utf-8") as file:
         file.write(html)
     return data

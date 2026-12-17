@@ -185,5 +185,5 @@ def forecast(root, target_path):
     ratio = aero(ref)[2]
     models = [simulate(data,k,power,ratio,*(np.array(delta)*factor))
               for factor in (0., .5, 1., 1.5)]
-    return dict(models=np.stack(models), previous=previous, counts=np.array(list(map(len,sessions))),
+    return dict(reference=ref, models=np.stack(models), previous=previous, counts=np.array(list(map(len,sessions))),
                 params=np.array([k,power,*delta]), grid=GRID)

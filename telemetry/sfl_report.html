@@ -3,7 +3,27 @@
 <style>
 *{box-sizing:border-box}body{margin:0 auto;max-width:1120px;padding:32px 4%;background:#101b27;color:#edf4fd;font:16px/1.5 system-ui}header{color:#55dfca;font-weight:650;letter-spacing:2px;font-size:13px;border-top:3px solid;padding-top:16px}h1{font-size:clamp(26px,4vw,40px);margin:10px 0}h2{font-size:20px;margin-bottom:8px}p,small,footer{color:#b6c8d8}select{font:inherit;background:#20374a;color:white;padding:7px;border:1px solid #456076;border-radius:4px}section{display:flex;flex-wrap:wrap;gap:14px}article{background:#172a3b;padding:15px;flex:1;min-width:215px}article b{font-size:27px;display:block;font-variant-numeric:tabular-nums}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{padding:8px 5px;text-align:right;border-bottom:1px solid #304658}td:first-child,th:first-child{text-align:left}th{font-size:13px;color:#c5d6e5}svg{display:block;width:100%;background:#132335;touch-action:pan-y}#cursor{font-variant-numeric:tabular-nums;margin:10px 0;min-height:26px}details{margin-top:20px}summary{cursor:pointer}a{color:#64dece}.wrap{overflow:auto}footer{margin-top:24px;font-size:14px}
 </style>
-<header>SUPER FORMULA LIGHTS　 /　 HOCKENHEIM GP　 /　 MODELL 0.1</header>
+<header>SUPER FORMULA LIGHTS　 /　 HOCKENHEIM GP　 /　 MODELL 0.2</header>
+<h1>Deine optimale Fixed-Runde</h1>
+<section><select id="group" aria-label="Fixed-Auswahl"><option value="ideal">Alle Fixed-Versionen</option><option value="matched">Modell-Referenz · gleiche Version</option></select>
+<select id="method" aria-label="Kombination"><option value="linked">8 Abschnitte · passende Übergänge</option><option value="unrestricted">8 Abschnitte · frei</option><option value="free">21 Abschnitte · frei</option></select></section>
+<p id="selection"></p><section id="lapcards"></section>
+<h2>Geschwindigkeit · km/h</h2><svg id="pace" viewBox="0 0 980 240"></svg>
+<h2>Zeitgewinn gegenüber Bestzeit · s</h2><svg id="gain" viewBox="0 0 980 240"></svg>
+<p id="lapread"></p>
+<small>Die x-Achse zeigt die Rundenposition in Prozent. Bewege den Zeiger über die Diagramme. Positive Werte im unteren Diagramm bedeuten Zeitgewinn.</small>
+<details open><summary>Abschnitte und Herkunft</summary><div class="wrap"><table><thead><tr><th>Bereich</th><th>Position</th><th>Zeit · s</th><th>Gewinn · s</th><th>Quelle</th></tr></thead><tbody id="donors"></tbody></table></div></details>
+<p>Nur unveränderte Fixed-Runden. Beim Wechsel der Runde gelten höchstens 1 m Positionsabstand, 2° Richtungsunterschied, 2 km/h Tempodifferenz, 4°/s Gierratendifferenz sowie 15 bzw. 10 Prozentpunkte Unterschied bei Gas und Bremse. Freie Kombinationen ignorieren diese Grenzen. Windschatten, Grip, Reifen, Tank und Lenkbewegung können sich unterscheiden. Die Kombination ist eine Zielzeit unter diesen Annahmen.</p>
+<header>FAHRWERK　 /　 FIXED → ZIEL</header>
+<h2>Heave-Feder und dynamische Bodenfreiheit</h2><section id="spring"></section>
+<p>Die Schätzung verwendet die statischen Radlasten und Federwege aus der Garage einschließlich der Einfederung der Ziel-Heave-Feder. Angenommen sind lineare Federn und eine Übersetzung von 2 zu 1. Die Federrate ist damit eine Rückrechnung. Ein eigener Messkanal für den dynamischen Heave-Federweg fehlt.</p>
+<select id="axle" aria-label="Fahrwerkskanal"><option value="0">Bodenfreiheit vorn</option><option value="1">Bodenfreiheit hinten</option><option value="2">Dämpferweg vorn</option><option value="3">Dämpferweg hinten</option></select>
+<p>Achsmittel in mm · Median pro Streckenposition · alle passenden Fixed-Runden und volle Aerowirkung</p>
+<svg id="chassis" viewBox="0 0 980 240"></svg><p id="bodyread"></p>
+<div class="wrap"><table><thead><tr><th>Modell</th><th>Mittlerer absoluter Fehler · mm</th><th>Median · mm</th><th>38–42 % der Runde · mm</th></tr></thead><tbody id="heights"></tbody></table></div>
+<p>Der Fehler vergleicht das prognostizierte Profil mit jeder einzelnen Zielrunde. Ohne Zusatzsteifigkeit werden bereits die statischen Zielwerte und die geänderte Aerolast berücksichtigt. Das Modell skaliert den symmetrischen Dämpferweg mit dem Lastverhältnis und ändert die Steifigkeit nur vorn. Nickbewegung und Lastverteilung zwischen den Achsen sind nicht separat modelliert. Die beiden weiteren Übersetzungen zeigen die Empfindlichkeit der Prognose.</p>
+<header>TEMPO UND FAHRDYNAMIK　 /　 EIGENE MODELLAUSWAHL</header>
+
 <h1>Wie gut trifft die Simulation das Ziel?</h1>
 <p id="sample"></p>
 <section><label>Referenz<br><select id="ref"><option value="all">Alle passenden Fixed-Runden</option><option value="earlier">Vorherige Datei am selben Tag</option></select></label>
@@ -21,7 +41,7 @@
 <div class="wrap"><table><thead><tr><th>Abschnitt</th><th>Fixed</th><th>Prognose</th><th>Ziel</th><th>Prognose − Ziel</th></tr></thead><tbody id="sectors"></tbody></table></div></details>
 <footer><b>Was das Modell leistet</b><p>Für jede Fixed-Runde wird die Geschwindigkeitsänderung längs der gefahrenen Linie berechnet. Die Eingaben bleiben gleich. Die Gierrate skaliert mit dem Tempo, die Querbeschleunigung mit dessen Quadrat. Das Modell sagt keine eigenständige Änderung der Lenkung, des Schwimmwinkels oder der Stabilität voraus.</p>
 <p>Der Aero Calculator liefert relative Trim-Werte. Die Umrechnung setzt eine gemeinsame lineare Skala bei gleichen Referenzhöhen voraus. Die drei Stufen sind eine Sensitivitätsanalyse, kein Konfidenzintervall. Die kleinere Referenzgruppe ändert nur die ausgewählten Fahrspuren. Die Leistungs- und Widerstandsschätzung bleibt aus allen Fixed-Runden. Die Mediane einzelner Abschnitte addieren sich nicht zwangsläufig zur Medianrunde.</p>
-<p>Fehlende Effekte umfassen Heave-Feder, Spur, Bremsbalance, Tankgewicht, Wind, Verkehr und Reifenalter. Aus einem Rennen lässt sich die Ursache eines Unterschieds nicht isolieren. <a href="https://s100.iracing.com/wp-content/uploads/2024/03/Super-Formula-Lights_Manual_V1.pdf#page=12">iRacing-Handbuch · Aero Calculator</a></p></footer>
+<p>Im Tempomodell fehlen Heave-Feder, Spur, Bremsbalance, Tankgewicht, Wind, Verkehr und Reifenalter. Aus einem Rennen lässt sich die Ursache eines Unterschieds nicht isolieren. <a href="https://s100.iracing.com/wp-content/uploads/2024/03/Super-Formula-Lights_Manual_V1.pdf#page=12">iRacing-Handbuch · Aero Calculator</a></p></footer>
 <script>
 const data=__DATA__, el=id=>document.getElementById(id), actual=data.actual, colors=['#a2b3c9','#ffb062','#5ce4cd'], names=['Fixed','Prognose','Ziel'];
 const fmt=(x,n=3)=>x.toFixed(n).replace('.',','), signed=(x,n=3)=>(x>0?'+':'')+fmt(x,n);
@@ -53,4 +73,56 @@ function point(f){
 el('chart').onpointermove=e=>{let b=el('chart').getBoundingClientRect();point(Math.max(0,Math.min(1,((e.clientX-b.left)*980/b.width-70)/890)))};
 for(let id of ['ref','metric','scenario'])el(id).onchange=render;
 render();
+function card(title,value){return '<article>'+title+'<b>'+value+'</b></article>'}
+function plot(id,lines,cuts){
+ const all=lines.flatMap(l=>l[1]), lo=Math.min(...all), hi=Math.max(...all), span=hi-lo||1;
+ const end=lines[0][1].length-1, x=i=>65+895*i/end, y=v=>207-185*(v-lo)/span;
+ let s='<g fill="#b6c8d8" font-size="14" text-anchor="end">';
+ for(let j=0;j<=4;j++){
+  const v=lo+span*j/4;
+  s+='<text x="58" y="'+(y(v)+4)+'">'+fmt(v,span>50?0:2)+'</text><path stroke="#304658" d="M65 '+y(v)+'h895"/>';
+ }
+ for(let j=0;j<=10;j++)s+='<text y="230" x="'+(x(end*j/10)+9)+'">'+j*10+'</text>';
+ for(const k of cuts)s+='<path stroke="#476077" stroke-dasharray="3 5" d="M'+x(k)+' 18v190"/>';
+ for(const [,v,c] of lines)s+='<polyline stroke="'+c+'" stroke-width="2.2" fill="none" points="'+v.map((a,i)=>x(i).toFixed(2)+','+y(a).toFixed(2)).join(' ')+'"/>';
+ el(id).innerHTML=s+'</g><path stroke="white" id="'+id+'Line"/>';
+ return i=>{
+  el(id+'Line').setAttribute('d','M'+x(i)+' 18v190');
+  return lines.map(([name,v,c])=>'<span style="color:'+c+'">'+name+' '+fmt(v[i],id==='gain'?3:2)+'</span>').join('　')
+ }
+}
+function hover(ids,output,lines,end){
+ function show(f){
+  const i=Math.round(f*end);
+  el(output).innerHTML=fmt(100*i/end,1)+' %　'+lines.map(l=>l(i)).join('　');
+ }
+ for(const id of ids)el(id).onpointermove=e=>{
+  const b=el(id).getBoundingClientRect();
+  show(Math.max(0,Math.min(1,((e.clientX-b.left)*980/b.width-65)/895)))
+ };
+ show(.4)
+}
+function lapChart(){
+ const o=data[el('group').value],a=o[el('method').value],p=o.pb,end=p.speed.length-1;
+ el('selection').textContent=o.count+' Runden · Bestzeit aus '+p.sources[0]+' · größter Temposprung beim Wechsel '+fmt(a.jump,2)+' km/h';
+ el('lapcards').innerHTML=card('Gefahren',clock(p.time))+card('Kombiniert',clock(a.time))+card('Gewinn',fmt(p.time-a.time)+' s');
+ hover(['pace','gain'],'lapread',[
+  plot('pace',[['Bestzeit',p.speed,colors[1]],['Kombination',a.speed,colors[2]]],a.cuts),
+  plot('gain',[['Gewinn',a.delta.map(v=>-v),colors[2]]],a.cuts)],end);
+ el('donors').innerHTML=a.sources.map((src,i)=>{
+  const l=a.cuts[i],r=a.cuts[i+1];
+  return row([a===o.free?i+1:o.names[i],fmt(l*100/end,1)+'–'+fmt(r*100/end,1)+' %',fmt(a.durations[i]),signed(a.delta[l]-a.delta[r]),src.replaceAll('&','&amp;').replaceAll('<','&lt;')])
+ }).join('')
+}
+function bodyChart(){
+ const b=data.body,i=+el('axle').value;
+ el('spring').innerHTML=card('Geschätzt',fmt(b.inferred,1)+' N/mm')+card('Setup',fmt(b.given,1)+' N/mm')+card('Abweichung',signed(b.inferred-b.given,1)+' N/mm');
+ const series=['fixed','pred','measured'].map((k,j)=>[names[j],b[k].profile[i],colors[j]]);
+ hover(['chassis'],'bodyread',[plot('chassis',series,data.ideal.pb.cuts)],series[0][1].length-1);
+ el('heights').innerHTML=[['fixed','Fixed unverändert'],['passive','Ohne Zusatzsteifigkeit'],['pred','Prognose · 2,0'],['soft','Variante · 1,5'],['hard','Variante · 2,5'],['measured','Zielmessung']].map(([k,label])=>row([label,k==='measured'?'–':fmt(b[k].mae[i],2),fmt(b[k].typical[i],2),fmt(b[k].straight[i],2)])).join('')
+}
+el('group').onchange=el('method').onchange=lapChart;
+el('axle').onchange=bodyChart;
+lapChart();
+bodyChart();
 </script></html>
