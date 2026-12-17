@@ -1,8 +1,10 @@
 """PySide6 unified GUI entry point.
 
-Launches a QMainWindow with two tabs:
+Launches a QMainWindow with four tabs:
   - Live: connects to iRacing via TelemetryWorker; shows timing, qualifying,
     pit, tyres, and the live track map (previously a separate Tk window).
+  - Data Center: imports disk telemetry and compares setups.
+  - Compare: compares CSV sessions.
   - Analyze: browses race_logs/ and plots lap comparisons interactively.
 
 The existing terminal entry (`python main.py`) remains available unchanged
@@ -20,15 +22,16 @@ from gui.live_tab import LiveTab
 from gui.analyze_tab import AnalyzeTab
 from gui.compare_tab import CompareTab
 from gui.worker import TelemetryWorker
+from gui.garage_tab import GarageTab
 
 
 RACE_LOGS_DIR = os.path.join(os.path.dirname(__file__), 'race_logs')
 
 
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, offline=False):
         super().__init__()
-        self.setWindowTitle("iRacing Telemetry")
+        self.setWindowTitle("iRacing Telemetry 2.0")
         self.resize(config.GUI_WINDOW_W, config.GUI_WINDOW_H)
 
         self.tabs = QTabWidget()
@@ -37,9 +40,17 @@ class MainWindow(QMainWindow):
         self.live_tab = LiveTab()
         self.analyze_tab = AnalyzeTab(RACE_LOGS_DIR)
         self.compare_tab = CompareTab(RACE_LOGS_DIR)
-        self.tabs.addTab(self.live_tab, "Live")
+        if not offline:
+            self.tabs.addTab(self.live_tab, "Live")
         self.tabs.addTab(self.analyze_tab, "Analyze")
         self.tabs.addTab(self.compare_tab, "Compare")
+        self.garage_tab = GarageTab(RACE_LOGS_DIR)
+        self.tabs.addTab(self.garage_tab, "Data Center")
+
+        self.thread = None
+        if offline:
+            self.tabs.setCurrentWidget(self.garage_tab)
+            return
 
         # Worker in its own thread
         self.thread = QThread()
@@ -51,6 +62,10 @@ class MainWindow(QMainWindow):
         self.thread.start()
 
     def closeEvent(self, event):
+        self.garage_tab.shutdown()
+        if self.thread is None:
+            super().closeEvent(event)
+            return
         self.worker.stop()
         self.thread.quit()
         # Finalization (session_summary + lap_analysis + mini_sectors +
@@ -64,7 +79,7 @@ class MainWindow(QMainWindow):
 
 def main():
     app = QApplication(sys.argv)
-    win = MainWindow()
+    win = MainWindow(offline="--offline" in sys.argv)
     win.show()
     sys.exit(app.exec())
 

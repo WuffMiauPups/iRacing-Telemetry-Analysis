@@ -9,6 +9,14 @@ import config
 
 
 # All telemetry variables to log per tick (10Hz)
+# Optional scalar SDK channels. Missing fields are kept empty.
+EXTRA_CHANNELS = (
+    "SessionNum", "YawRate", "RollRate", "PitchRate", "VertAccel",
+    "LongAccel", "BrakeABSactive", "dcBrakeBias", "dcABS", "dcTractionControl",
+    "TrackTempCrew", "AirTemp", "TrackWetness", "WindVel", "WindDir",
+    "Precipitation", "PlayerTrackSurface", "PlayerTireCompound",
+    "PlayerCarWeightPenalty", "PlayerCarPowerAdjust",
+)
 TICK_COLUMNS = [
     'Timestamp',
     'SessionTime',
@@ -50,6 +58,7 @@ TICK_COLUMNS = [
     'PlayerCarInPitStall',
     'LapDeltaToBestLap',
     'LapDeltaToBestLap_OK',
+    *EXTRA_CHANNELS,
 ]
 
 # iRacing publishes a lap's time (CarIdxLastLapTime) up to ~2 s after the
@@ -242,6 +251,7 @@ class DataLogger:
             'LapDeltaToBestLap_OK': conn.get('LapDeltaToBestLap_OK'),
         }
 
+        row.update({name: conn.get(name) for name in EXTRA_CHANNELS})
         self._tick_writer.writerow(row)
         self._tick_count += 1
 

@@ -12,7 +12,7 @@ import sys
 from datetime import datetime
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 FILENAME = 'session_meta.json'
 
 
@@ -22,6 +22,7 @@ def write_session_meta(session_dir, conn, track_key, track_name, session_type):
     Best-effort: fields that can't be resolved (missing YAML, disconnect)
     are stored as None but the file is always written.
     """
+    wi = di = None
     track_config_name = None
     car_name = None
     player_car_idx = None
@@ -45,6 +46,11 @@ def write_session_meta(session_dir, conn, track_key, track_name, session_type):
 
     meta = {
         'schema_version': SCHEMA_VERSION,
+        'recording_context': {key: obj[key] for obj, keys in (
+            (wi, ('BuildVersion', 'TrackID', 'TrackVersion', 'TrackLength')),
+            (di, ('DriverCarVersion', 'DriverSetupName', 'DriverSetupIsModified',
+                  'DriverSetupLoadTypeName', 'DriverSetupPassedTech')))
+            if isinstance(obj, dict) for key in keys if key in obj},
         'track_key': track_key,
         'track_name': track_name,
         'track_config_name': track_config_name,

@@ -1,0 +1,599 @@
+"""V2 Data Center: searchable source files, session notes and paired laps."""
+import csv
+import json
+import numpy as np
+from pathlib import Path
+
+from PySide6.QtCore import Qt,QThread,Signal,QTimer,QStandardPaths,QSettings
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QTableWidget,
+    QTableWidgetItem,QLabel,QLineEdit,QComboBox,QPushButton,QTabWidget,QSplitter,
+    QAbstractItemView,QFileDialog,QCheckBox,QSpinBox,QPlainTextEdit,QMessageBox)
+
+from telemetry.garage import connect,scan,detail,comparable,pace
+from telemetry.engineering import exits,lap_data,warnings_for,pair_exits
+from gui.engineering_plot import EngineeringPlot
+from telemetry.tyre_report import tyre_report
+
+
+def fmt(value, digits=2):
+    if value is None:
+        return "—"
+    if isinstance(value,str):
+        return value
+    return f"{value:.{digits}f}".replace(".",",")
+
+
+def clock(t):
+    if t is None:
+        return "—"
+    ms = round(t*1000)
+    return f"{ms//60000}:{ms//1000%60:02},{ms%1000:03}"
+
+
+def label(text=""):
+    w = QLabel(text)
+    w.setTextFormat(Qt.PlainText)
+    w.setWordWrap(True)
+    w.setTextInteractionFlags(Qt.TextSelectableByMouse)
+    return w
+
+
+def row(layout,*widgets):
+    line = QHBoxLayout()
+    for w in widgets:
+        line.addWidget(w)
+    layout.addLayout(line)
+
+
+def button(text, fn):
+    w = QPushButton(text)
+    w.clicked.connect(fn)
+    return w
+
+
+def table(head):
+    w = QTableWidget(0,len(head))
+    w.setHorizontalHeaderLabels(head)
+    w.verticalHeader().hide()
+    w.verticalHeader().setDefaultSectionSize(26)
+    w.setEditTriggers(QAbstractItemView.NoEditTriggers)
+    w.setSelectionBehavior(QAbstractItemView.SelectRows)
+    w.setSelectionMode(QAbstractItemView.SingleSelection)
+    w.setAlternatingRowColors(True)
+    w.setShowGrid(False)
+    w.horizontalHeader().setStretchLastSection(True)
+    return w
+
+
+def fill(w,rows):
+    w.setUpdatesEnabled(False)
+    w.blockSignals(True)
+    try:
+        w.clearContents()
+        w.setRowCount(len(rows))
+        for i,rec in enumerate(rows):
+            for j,text in enumerate(rec):
+                cell = QTableWidgetItem(str(text))
+                cell.setToolTip(str(text))
+                w.setItem(i,j,cell)
+        w.resizeColumnsToContents()
+        for j in range(w.columnCount()):
+            if w.columnWidth(j)>340:
+                w.setColumnWidth(j,340)
+    finally:
+        w.blockSignals(False)
+        w.setUpdatesEnabled(True)
+
+
+class Importer(QThread):
+    progress = Signal(int,int)
+    failure = Signal(str)
+
+    def __init__(self,*args):
+        super().__init__()
+        self.args = args
+
+    def run(self):
+        try:
+            scan(*self.args, self.progress.emit, self.isInterruptionRequested)
+        except Exception as e:
+            self.failure.emit(str(e))
+
+
+class GarageTab(QWidget):
+    def __init__(self, logs, dbfile=None, root=None, auto=True):
+        super().__init__()
+        self.setObjectName("garage")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setStyleSheet("""
+            QWidget#garage {background:#0f1b28}
+            #garage QWidget {color:#dae6f2; font-family:'Segoe UI'; font-size: 13px}
+            #garage QLabel {background:transparent}
+            #garage QTableWidget, #garage QPlainTextEdit {background:#102131;alternate-background-color:#14293a;
+                border:1px solid #263d4f;selection-background-color:#235669;selection-color:white}
+            #garage QHeaderView {background:#203649}
+            #garage QHeaderView::section {background:#203649;color:#adc6de;padding:5px;border:none}
+            #garage QPushButton, #garage QLineEdit, #garage QSpinBox, #garage QComboBox {
+                border:1px solid #385366; border-radius:4px;padding:5px 8px; background:#172e42}
+            #garage QPushButton:hover {background:#24526a}
+            #garage QPushButton:disabled {color:#8492a1}
+            #garage QComboBox QAbstractItemView {background:#14293a;color:#ecf6ff}
+            #garage QTabWidget::pane {border:1px solid #284353; background:#101e2b}
+            #garage QTabBar::tab {padding:8px 10px;background:#172e42;border-bottom:2px solid #172e42}
+            #garage QTabBar::tab:selected {color:#5ce1cd;border-color:#5ce1cd}
+            #garage QSplitter::handle {background:#263d4f}
+            #garage QToolBar {background:#dce7ee;color:#153042}
+        """)
+        self.settings = QSettings("TelemetryLab","GarageV2")
+        docs = Path(QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation))
+        self.root = Path(root or self.settings.value("root",str(docs/"iRacing")))
+        self.dbfile = dbfile or Path(logs)/"garage-v2.sqlite3"
+        self.auto = auto
+        self.logs = logs
+        self.db = connect(self.dbfile)
+        self.worker = self.a = self.b = self.alap = None
+        self.records = []
+        self.showing = []
+        self.closing = False
+        layout = QVBoxLayout(self)
+        self.status = label()
+        self.status.setStyleSheet("font-weight:600;color:#5ce1cd")
+        self.status.setMinimumWidth(280)
+        self.rescan = button("Aktualisieren",self.start)
+        self.browse = button("iRacing-Ordner…",self.choose)
+        row(layout,self.status,self.browse,self.rescan)
+        layout.itemAt(0).layout().setStretch(0,1)
+        split = QSplitter()
+        layout.addWidget(split)
+        left = QWidget()
+        library = QVBoxLayout(left)
+        library.setContentsMargins(0,0,4,0)
+        self.kind = QComboBox()
+        self.kind.addItems(["IBT","CSV","STO","Hinweise"])
+        self.query = QLineEdit()
+        self.query.setPlaceholderText("Auto, Strecke, Datum, Setup …")
+        self.query.setClearButtonEnabled(True)
+        self.clean = QCheckBox("Mit Runden")
+        row(library,self.kind,self.query,self.clean)
+        self.list = table(["Datum","Auto","Strecke","Bestzeit","Runden"])
+        library.addWidget(self.list)
+        self.count = label()
+        library.addWidget(self.count)
+        self.pin = button("Auswahl als A merken",self.pin_a)
+        self.unpin = button("A lösen",self.reset_a)
+        row(library,self.pin,self.unpin)
+        self.ref = label("Wähle eine Referenzrunde für A. Danach eine zweite Runde oder Datei für B.")
+        library.addWidget(self.ref)
+        split.addWidget(left)
+        right = QWidget()
+        work = QVBoxLayout(right)
+        work.setContentsMargins(4,0,0,0)
+        self.title = label()
+        self.title.setStyleSheet("font-size:17px;font-weight:600")
+        self.desc = label()
+        work.addWidget(self.title)
+        work.addWidget(self.desc)
+        self.lap = QComboBox()
+        self.skip = QSpinBox()
+        self.skip.setRange(0,20)
+        self.skip.setToolTip("Die ersten vollständigen Runden pro Datei aus der Pace-Wertung nehmen. Keine automatische Reifenerkennung.")
+        self.skip.setSuffix(" auslassen")
+        self.export = button("Runden-CSV…",self.save_csv)
+        row(work,self.lap,self.skip,self.export)
+        self.tabs = QTabWidget()
+        work.addWidget(self.tabs)
+        split.addWidget(right)
+        split.setSizes([490,860])
+        split.setChildrenCollapsible(False)
+        self.laps = table(["R","Zeit","Überl. s","Lenk. max °","Vmax","Vollgas %","ABS s","Start l","Asphalt °C","Wertung"])
+        self.pace = table(["Messwert","A","B","B − A"])
+        self.zones = table(["Bremse % Strecke","Min km/h","Überl. s","Lenkung °","95 % nach s","Lupfer pp","Δ 95 % s","Δ Lupfer pp"])
+        self.config = table(["Parameter","A","B"])
+        self.splits = table(["Abschnitt","A s","B s","B − A s","Σ Δ s"])
+        self.channels = table(["Kanal","Einheit","A","B","Min B","Max B","Änderungen B"])
+        self.chart = EngineeringPlot()
+        self.lapinfo = label()
+        self.paceinfo = label()
+        self.zoneinfo = label()
+        self.only_diff = QCheckBox("Nur Änderungen anzeigen")
+        self.only_diff.toggled.connect(self.setup_diff)
+        self.page("Runden",self.lapinfo,self.laps)
+        self.page("Vergleich",self.paceinfo,self.pace)
+        self.tabs.addTab(self.chart,"Kurven")
+        self.page("Exits",self.zoneinfo,self.zones)
+        self.page("Setup",label("IBT-Momentaufnahme pro Datei. Messwerte wie Fahrzeughöhe können auch durch die Tankfüllung abweichen."),self.only_diff,self.config)
+        self.page("21 Sektoren",label("21 gleich lange Abschnitte der gewählten Runden. Positive Werte bedeuten Zeitverlust für B."),self.splits)
+        self.page("Kanäle",label("B zeigt Rohwerte der gewählten Runde. Null Änderungen können ein konstantes Signal oder einen eingefrorenen Wert bedeuten. Arrays werden nur aufgelistet."),self.channels)
+        self.note = QPlainTextEdit()
+        self.note.setPlaceholderText("Z. B. B · Raidillon hinten leicht · Pouhon bewusst gelupft · frische Slicks")
+        self.page("Notiz",label("Lokal pro Aufzeichnung gespeichert. Beschreibe besonders das Heck beim Gasgeben, Kerbs, Reifenalter und Verkehr."),self.note)
+        self.note.textChanged.connect(self.save_note)
+        self.startinfo = label()
+        self.stints = table(["Position","Vollständig","Mit Incident","Gefiltert","Median","Bremse + Lenken","Vollgas %"])
+        self.page("Startphase",self.startinfo,self.stints)
+        self.tyre_info = label()
+        self.wheels = table(["Rad","Ø kPa","Ø °C","P95 °C","Höhe P1 mm","Dämpfer P5 mm/s","P95 mm/s"])
+        self.pit_info = label()
+        self.pit_values = table(["Session s","Runde","Ort","Rad","Mitte","Neuer Wert"])
+        self.page("Reifen",self.tyre_info,self.wheels,self.pit_info,self.pit_values)
+        self.kind.currentTextChanged.connect(self.filter)
+        self.clean.toggled.connect(self.filter)
+        self.delay = QTimer(self,singleShot=True,interval=180)
+        self.delay.timeout.connect(self.filter)
+        self.query.textChanged.connect(lambda: self.delay.start())
+        self.list.currentCellChanged.connect(self.select)
+        self.lap.currentIndexChanged.connect(self.refresh)
+        self.laps.cellClicked.connect(self.pick_lap)
+        self.skip.valueChanged.connect(self.refresh)
+        self.tabs.currentChanged.connect(self.refresh)
+        self.query.setText(self.settings.value("filter","") if auto else "")
+        self.delay.stop()
+        self.reload()
+        if auto:
+            QTimer.singleShot(100,self.start)
+
+    def page(self,title,*parts):
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        for part in parts:
+            layout.addWidget(part)
+        self.tabs.addTab(panel,title)
+
+    def choose(self):
+        p = QFileDialog.getExistingDirectory(self,"iRacing-Ordner mit telemetry und setups",str(self.root))
+        if p:
+            if not (Path(p)/"telemetry").is_dir():
+                QMessageBox.warning(self,"Ordner","Unterordner telemetry fehlt.")
+                return
+            self.root = Path(p)
+            self.settings.setValue("root",p)
+            self.reset_a()
+            self.start()
+
+    def start(self):
+        if self.closing or self.worker is not None:
+            return
+        self.prev_status = self.status.text()
+        self.failure = ""
+        self.worker = Importer(self.dbfile,self.root,self.logs)
+        self.worker.progress.connect(self.progress)
+        self.worker.failure.connect(self.failed)
+        self.worker.finished.connect(self.finished)
+        self.rescan.setEnabled(False)
+        self.browse.setEnabled(False)
+        self.worker.start(QThread.LowPriority)
+
+    def progress(self,n,total):
+        self.status.setText(f"Lokaler Import   {n} / {total}     ·     {self.root}")
+
+    def failed(self,msg):
+        self.failure = msg
+
+    def finished(self):
+        self.worker.deleteLater()
+        self.worker = None
+        if not self.closing:
+            if self.failure or not self.records or self.changed():
+                self.reload()
+            else:
+                self.status.setText(self.prev_status)
+            self.rescan.setEnabled(True)
+            self.browse.setEnabled(True)
+            if self.failure:
+                self.status.setText(self.failure)
+
+    def shutdown(self):
+        if self.closing:
+            return
+        if self.auto:
+            self.settings.setValue("filter", self.query.text())
+        self.closing = True
+        self.delay.stop()
+        if self.worker:
+            self.worker.requestInterruption()
+            self.worker.wait()
+        self.db.close()
+
+    def reload(self):
+        self.records = list(self.db.execute(
+            "SELECT path,kind,date,car,track,mode,setup,best,clean,total,error,stamp FROM files ORDER BY date DESC,path"))
+        if self.a and not any(r["path"]==self.a["path"] and r["stamp"]==self.a["stamp"] for r in self.records):
+            self.reset_a()
+        nums = [sum(r["kind"]==k and not r["error"] for r in self.records) for k in ("IBT","CSV","STO")]
+        errors = sum(bool(r["error"]) for r in self.records)
+        self.status.setText(f"Data Center    ·    {nums[0]} IBT    /    {nums[1]} CSV    /    {nums[2]} Setups    ·    {errors} Hinweise")
+        self.status.setToolTip(str(self.root))
+        self.filter()
+
+    def filter(self):
+        k = self.kind.currentText()
+        words = self.query.text().casefold().split()
+        self.clean.setEnabled(k in ("IBT","CSV"))
+        self.showing = [r for r in self.records if
+            (bool(r["error"]) if k=="Hinweise" else r["kind"]==k and not r["error"])
+            and (not self.clean.isEnabled() or not self.clean.isChecked() or r["clean"])
+            and all(w in " ".join(r[c] for c in ("path","car","track","mode","setup","error","date")).casefold() for w in words)]
+        self.count.setText(f"{len(self.showing)} Dateien  ·  {sum(r['clean'] for r in self.showing)} gefilterte Runden")
+        if k in ("IBT","CSV"):
+            self.list.setHorizontalHeaderLabels(["Datum","Auto","Strecke","Bestzeit","Runden"])
+            rows = [(r["date"][:16],r["car"],r["track"],clock(r["best"]),f"{r['clean']}/{r['total']}") for r in self.showing]
+        else:
+            self.list.setHorizontalHeaderLabels(["Auto","Datei","Ordner","Typ","Status"])
+            rows = [(r["car"],Path(r["path"]).name,Path(r["path"]).parent.name,r["kind"],r["error"] or "OK") for r in self.showing]
+        fill(self.list,rows)
+        if k in ("IBT","CSV"):
+            for col,width in enumerate((119,111,105,73,55)):
+                self.list.setColumnWidth(col,width)
+        idx = next((i for i,r in enumerate(self.showing) if self.b and self.b["path"]==r["path"]),None)
+        if idx is None:
+            idx = next((i for i,r in enumerate(self.showing) if r["clean"]),0)
+        if rows:
+            self.list.setCurrentCell(idx,0)
+            if self.b is None or self.b["path"]!=self.showing[idx]["path"]:
+                self.select(idx)
+        else:
+            self.select(-1)
+
+    def select(self,i,*_):
+        prev = self.b
+        self.b = detail(self.db,self.showing[i]["path"]) if 0<=i<len(self.showing) else None
+        self.lap.blockSignals(True)
+        old = self.lap.currentData()
+        self.lap.clear()
+        item = self.b or {}
+        valid = [(n,l) for n,l in enumerate(item.get("laps",[])) if not l["reason"]]
+        for n,l in valid:
+            self.lap.addItem(f"Runde {l['lap']}    ·    {clock(l['time'])}",n)
+        if valid:
+            best = min(valid,key=lambda pair:pair[1]["time"])[0]
+            idx = self.lap.findData(old) if prev and prev["path"]==item["path"] else -1
+            self.lap.setCurrentIndex(idx if idx>=0 else self.lap.findData(best))
+        self.lap.blockSignals(False)
+        self.note.blockSignals(True)
+        note = self.db.execute("SELECT note FROM notes WHERE path=?",(item.get("path",""),)).fetchone()
+        self.note.setPlainText(note[0] if note else "")
+        self.note.blockSignals(False)
+        self.pin.setEnabled(item.get("kind")=="IBT" and "meta" in item)
+        self.export.setEnabled(bool(item.get("laps")))
+        self.tabs.setEnabled("meta" in item)
+        self.tabs.setVisible("meta" in item)
+        if "meta" not in item:
+            self.title.setText(Path(item["path"]).name if item else "Keine Auswahl")
+            text = item.get("error","Suchbegriff oder Filter ändern.")
+            if "hash" in item:
+                copies = [Path(r[0]) for r in self.db.execute("SELECT path,payload FROM files WHERE kind='STO' AND error=''") if json.loads(r[1])["hash"]==item["hash"]]
+                text = (f"{len(copies)} Datei(en) mit identischem Inhalt. Werte findest du im Setup-Reiter der gefahrenen IBT-Datei.\n\n" +
+                        "\n".join(map(str,copies))+"\n\nSHA-256\n"+item["hash"])
+            self.desc.setText(item.get("path","")+"\n"+text)
+            return
+        m = item["meta"]
+        self.title.setText(f"{m.get('CarScreenName',m['car'])}   /   {m['TrackDisplayName']}   {m['TrackConfigName']}")
+        self.desc.setText(f"{item['date']}   ·   {item['mode']}   ·   {m.get('DriverSetupName') or 'ohne Setup'}   ·   "
+                          f"{m.get('DriverSetupLoadTypeName','CSV')}   ·   {m['hz']} Hz {'(nominal)' if item['kind']=='CSV' else ''}   ·   "
+                          f"Build {m.get('BuildVersion') or '—'}")
+        self.desc.setToolTip(item["path"])
+        self.refresh()
+
+    def save_note(self):
+        if self.b and not self.closing:
+            with self.db:
+                self.db.execute("INSERT OR REPLACE INTO notes VALUES(?,?)",(self.b["path"],self.note.toPlainText()))
+
+    def pin_a(self):
+        self.a = self.b
+        self.alap = self.current()
+        self.ref.setText(f"A   ·   {self.a['date']}   ·   {self.a['meta']['track']}   ·   "+(f"R{self.alap['lap']}" if self.alap else "Setup"))
+        self.refresh()
+
+    def reset_a(self):
+        self.a = self.alap = None
+        self.ref.setText("Keine Referenz. Wähle eine IBT-Datei als A.")
+        self.refresh()
+
+    def pick_lap(self,i,_):
+        idx = self.lap.findData(i)
+        if idx>=0:
+            self.lap.setCurrentIndex(idx)
+
+    def current(self):
+        idx = self.lap.currentData()
+        return self.b["laps"][idx] if idx is not None and self.b else None
+
+    def save_csv(self):
+        p,_ = QFileDialog.getSaveFileName(self,"Runden ohne Fahrerkennungen exportieren","runden.csv","CSV (*.csv)")
+        if not p:
+            return
+        fields = ["lap","time","reason","FuelLevel","used","TrackTempCrew","AirTemp","trail","lock",
+                  "vmax","full","abs_s","dcBrakeBias","dcABS","dcTractionControl","LF","RF","LR","RR"]
+        try:
+            with open(p,"x",encoding="utf-8-sig",newline="") as f:
+                w = csv.writer(f,delimiter=";")
+                w.writerow(fields+[f"S{i}" for i in range(1,22)])
+                for l in self.b["laps"]:
+                    w.writerow([str(v).replace(".",",") if isinstance(v,float) else v for v in
+                                [l.get(k,"") for k in fields]+l.get("sectors",[""]*21)])
+        except OSError as e:
+            QMessageBox.warning(self,"Export – bitte neuen Dateinamen wählen",str(e))
+
+
+    def refresh(self,*_):
+        if self.closing or not self.b or "meta" not in self.b:
+            return
+        tab = self.tabs.currentIndex()
+        if tab==0:
+            laps = self.b["laps"]
+            vals = pace(laps,self.skip.value())
+            self.lapinfo.setText((f"{vals['n']} gewertet   ·   Median {clock(vals['time'])}   ·   "
+                f"Streuung (MAD) {fmt(vals['mad'],3)} s\n" if vals else "Keine passenden vollständigen Runden.\n")+
+                "Überlappung = Bremse > 5 % und |Lenkwinkel| > 15°. Erste Runden zählen ab der ersten vollständigen Zieldurchfahrt. Die Auswahl oben steuert Kurven und Exits.")
+            rows = []
+            for n,l in enumerate(laps):
+                reason = l["reason"] or ("Ausgelassen" if n<self.skip.value() else "OK")
+                rows.append([l["lap"],clock(l["time"]),fmt(l.get("trail")),fmt(l.get("lock"),1),fmt(l.get("vmax"),1),
+                             fmt(l.get("full"),1),fmt(l.get("abs_s")),fmt(l.get("FuelLevel"),1),
+                             fmt(l.get("TrackTempCrew"),1),reason])
+            fill(self.laps,rows)
+            if self.current():
+                self.laps.selectRow(self.lap.currentData())
+        elif tab==1:
+            self.compare()
+        elif tab==2:
+            curves = []
+            if comparable(self.a,self.b) and self.alap:
+                curves.append((f"A türkis · R{self.alap['lap']}","#48d9cb",self.a,self.alap))
+            if self.current():
+                curves.append((f"B orange · R{self.current()['lap']}","#ff9f61",self.b,self.current()))
+            self.chart.update_laps(curves)
+        elif tab==3:
+            try:
+                events = list(exits(lap_data(self.b,self.current()))) if self.current() else []
+                reference = list(exits(lap_data(self.a,self.alap))) if self.alap and comparable(self.a,self.b) else []
+                def delta(a,b,key):
+                    if not a or a[key] is None or b[key] is None:
+                        return "—"
+                    return fmt(b[key]-a[key])
+                fill(self.zones,[(fmt(e["pct"]),fmt(e["speed"],1),fmt(e["trail"]),
+                                  fmt(e["lock"],1),fmt(e["delay"]),fmt(e["drop"],1),
+                                  delta(a,e,"delay"),delta(a,e,"drop"))
+                                 for a,e in pair_exits(reference,events)])
+                self.zoneinfo.setText("B · Δ = B minus A bei eindeutig zuordenbaren Bremszonen (±0,55 % der Rundenlänge). Lenkwinkel beim ersten Gas > 30 % ab Tempo-Minimum. Zeit von dort (Minimum) bis > 95 % Gas. Lupfer = größter Gasrückgang in Prozentpunkten ab 30 % innerhalb von 1,5 s. Auch Kurvenfolgen erzeugen Lupfer. Kein Nachweis von Übersteuern." if events else "Keine verwertbaren Bremszonen in der Auswahl.")
+            except Exception as e:
+                fill(self.zones,[])
+                self.zoneinfo.setText(str(e))
+        elif tab==4:
+            self.setup_diff()
+        elif tab==5:
+            rows = []
+            if self.current():
+                acc = 0
+                paired = comparable(self.a,self.b) and self.alap
+                for n,t in enumerate(self.current()["sectors"]):
+                    a = self.alap["sectors"][n] if paired else None
+                    if paired:
+                        acc += t-a
+                    rows.append((n+1,fmt(a,3),fmt(t,3),fmt(t-a,3) if paired else "—",fmt(acc,3) if paired else "—"))
+            fill(self.splits,rows)
+        elif tab==9:
+            self.tyres()
+        elif tab==8:
+            self.opening()
+        elif tab==6:
+            a = self.a["meta"]["units"] if self.a else {}
+            b = self.b["meta"]["units"]
+            try:
+                raw = lap_data(self.b,self.current()) if self.current() else {}
+            except (OSError,ValueError):
+                raw = {}
+            rows = []
+            for key in sorted(a.keys()|b.keys()):
+                vals = raw.get(key)
+                stats = ("—","—","—")
+                if vals is not None:
+                    vals = vals[np.isfinite(vals)]
+                    if len(vals):
+                        stats = (fmt(vals.min(),4),fmt(vals.max(),4),int(np.count_nonzero(np.diff(vals))))
+                rows.append((key,b.get(key,a.get(key)),"ja" if key in a else "—",
+                             "ja" if key in b else "—",*stats))
+            fill(self.channels,rows)
+
+    def setup_diff(self,*_):
+        if not self.b or "meta" not in self.b:
+            return
+        def settings(m):
+            return {**{k:v for k,v in m.items() if isinstance(v,str) and v},**m["setup"]}
+        paired = comparable(self.a,self.b)
+        a = settings(self.a["meta"]) if paired else {}
+        b = settings(self.b["meta"])
+        self.only_diff.setEnabled(paired)
+        rows = [(k,a.get(k,"—"),b.get(k,"—")) for k in sorted(a.keys()|b.keys())
+                if not paired or not self.only_diff.isChecked() or a.get(k)!=b.get(k)]
+        fill(self.config,rows)
+        if paired:
+            for i,(_,x,y) in enumerate(rows):
+                if x!=y:
+                    for j in (1,2):
+                        self.config.item(i,j).setBackground(QColor("#23586a"))
+                        self.config.item(i,j).setForeground(QColor("white"))
+
+    def compare(self):
+        if not comparable(self.a,self.b):
+            self.paceinfo.setText("Markiere eine IBT-Datei als A und wähle für B dasselbe Auto auf demselben Layout. CSV bleibt separat, damit Runden nicht doppelt zählen.")
+            fill(self.pace,[])
+            return
+        a,b = [pace(item["laps"],self.skip.value()) for item in (self.a,self.b)]
+        warnings = warnings_for(self.a,self.b)
+        if self.a["path"]==self.b["path"]:
+            warnings.append("gleiche Datei – für Einzelrunden Kurven wählen")
+        if min(a.get("n",0),b.get("n",0))<3:
+            warnings.append("weniger als drei Runden")
+        for key,limit,name in [("FuelLevel",2,"Tank"),("TrackTempCrew",2,"Temperatur")]:
+            if key in a and key in b and abs(a[key]-b[key])>limit:
+                warnings.append(name)
+        self.paceinfo.setText("Gesamte Dateien, Median nach Auslassung. Positive Zeitdifferenz = B langsamer. Keine Kausalaussage.\n"+
+                              ("Prüfen: "+", ".join(warnings) if warnings else "Verkehr und Reifenalter separat prüfen."))
+        keys = {"n":"Runden","best":"Bestzeit","time":"Median","mad":"MAD · s","vmax":"Vmax · km/h",
+                "trail":"Bremsen + Lenken · s","full":"Vollgas · %","abs_s":"ABS aktiv · s",
+                "FuelLevel":"Sprit am Rundenanfang · l","used":"Verbrauch · l","TrackTempCrew":"Strecke · °C",
+                "dcBrakeBias":"Bremsbalance · %","dcABS":"ABS-Stufe","dcTractionControl":"TC-Stufe",
+                **{k:f"{k} Bodenfreiheit · P1 mm" for k in ("LF","RF","LR","RR")}}
+        rows = []
+        for k,title in keys.items():
+            f = clock if k in ("time","best") else lambda x:fmt(x,0 if k=="n" else 3)
+            rows.append((title,f(a.get(k)),f(b.get(k)),fmt(b[k]-a[k],3) if k in a and k in b else "—"))
+        fill(self.pace,rows)
+
+
+    def changed(self):
+        return {(r["path"],r["stamp"],r["error"]) for r in self.records} != set(
+            tuple(r) for r in self.db.execute("SELECT path,stamp,error FROM files"))
+
+    def opening(self):
+        if self.b["kind"]!="IBT":
+            self.startinfo.setText("Für die Startphase bitte eine IBT-Datei auswählen.")
+            fill(self.stints,[])
+            return
+        meta = self.b["meta"]
+        rows = self.db.execute("""SELECT payload FROM files WHERE kind='IBT' AND error=''
+            AND car=? AND track=? AND mode=? AND setup=?""",
+            (meta["car"],meta["track"],self.b["mode"],meta["DriverSetupName"]))
+        runs = [json.loads(r[0])["laps"] for r in rows]
+        runs = [run for run in runs if len(run)>=4]
+        self.startinfo.setText(
+            f"{len(runs)} Dateien mit mindestens vier vollständigen Runden, gleichem Auto, Layout, Sessiontyp und Setup-Namen. "
+            "Alle Builds. Die ersten beiden vollständigen Runden beziehen sich auf den Dateibeginn. "
+            "Kein Nachweis kalter Reifen. Traffic, Sprit, Änderungen am Setup und Ausfälle können den Vergleich verzerren.")
+        result = []
+        for label_,start,end in [("1",0,1),("2",1,2),("3–4",2,4),("5+",4,None)]:
+            group = [l for run in runs for l in run[start:end]]
+            count = sum("Incident" in l["reason"] for l in group)
+            vals = pace(group)
+            result.append((label_,len(group),count,vals.get("n",0),
+                           clock(vals.get("time")),fmt(vals.get("trail")),fmt(vals.get("full"),1)))
+        fill(self.stints,result)
+
+    def tyres(self):
+        fill(self.wheels,[])
+        fill(self.pit_values,[])
+        self.pit_info.setText("")
+        if self.b["kind"]!="IBT":
+            self.tyre_info.setText("Für die Reifenanalyse bitte eine IBT-Datei wählen.")
+            return
+        lap = self.current()
+        try:
+            wheels, events, motion = tyre_report(self.b,lap)
+        except (ValueError,OSError,KeyError) as err:
+            self.tyre_info.setText(str(err))
+            return
+        if lap:
+            dyn = "   ·   ".join(f"{key} {fmt(val)}" for key,val in motion)
+            self.tyre_info.setText(f"B · Runde {lap['lap']}    |    P95 der Beträge    {dyn}\n"
+                "Temperatur der Laufflächenmitte, mittlerer Druck, Bodenfreiheit und Dämpfergeschwindigkeit. P1, P5 und P95 sind Perzentile.")
+            fill(self.wheels,[(name,*(fmt(v,1) for v in values)) for name,*values in wheels])
+        else:
+            self.tyre_info.setText("Keine gefilterte Runde. Änderungen in der gesamten Datei stehen unten.")
+        fill(self.pit_values,[(fmt(t,2),n,loc,w,k,fmt(v,2)) for t,n,loc,w,k,v in events])
+        wear = [e for e in events if e[4]=="Restprofil %"]
+        message = ("Kein neuer Restprofilwert. Verschleiß unbekannt." if not wear else
+                   "Restprofil ist ein Messwert zum jeweiligen Zeitpunkt. Kein Rückschluss auf späteren Verschleiß.")
+        self.pit_info.setText("Gesamte Datei B · Nur beobachtete Wertänderungen in der Reifenmitte. "+message)
