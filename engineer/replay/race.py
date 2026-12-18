@@ -1,0 +1,118 @@
+"""Cut a recorded race into its start, its laps and its finish.
+
+    python -m engineer.replay.race <.ibt file>
+"""
+
+import sys
+from pathlib import Path
+
+import numpy as np
+
+from telemetry.recordings import read_ibt
+
+RACING = 4       # irsdk_SessionState: the race is under way
+CHECKERED = 0x1  # irsdk_Flags: the chequered flag is shown to the driver
+NEEDED = ('SessionTick', 'SessionNum', 'SessionState', 'SessionFlags',
+          'LapDistPct', 'FuelLevel', 'OnPitRoad')
+
+
+def race(data, session, hz=60):
+    """Start, line crossings and finish of the race held in one session.
+
+    A point is the first sample past the line: its index, the seconds since
+    the first sample of the recording and the fuel in litres. Time counts
+    ticks, because the session clock repeats and skips values.
+
+    The start is the first crossing while the race is under way. The finish
+    is the driver's first crossing with the chequered flag shown. It is None
+    while that has not happened, so neither the change of the session state,
+    nor the last lap counted, nor the end of the recording stands in for it.
+    """
+    missing = [name for name in NEEDED if name not in data]
+    if missing:
+        raise ValueError('Das Rennen ist nicht zerlegbar, es fehlt ' + ', '.join(missing))
+    tick = np.asarray(data['SessionTick']).astype(np.int64)
+    fuel = np.asarray(data['FuelLevel'], dtype=float)
+    position = np.asarray(data['LapDistPct'], dtype=float)
+    inside = np.asarray(data['SessionNum']) == session
+    racing = np.asarray(data['SessionState']) == RACING
+    flagged = (np.asarray(data['SessionFlags']).astype(np.int64) & CHECKERED) != 0
+    pit = np.asarray(data['OnPitRoad']).astype(bool)
+
+    def point(index):
+        return {'index': int(index), 'time': float(tick[index] - tick[0]) / hz,
+                'fuel': float(fuel[index])}
+
+    crossings = np.flatnonzero(inside[1:] & inside[:-1]
+                               & (position[:-1] > .9) & (position[1:] < .1)) + 1
+    result = {'begin': point(0), 'start': None, 'laps': [], 'finish': None,
+              'pit_entry': None, 'end': point(len(tick) - 1)}
+    started = crossings[racing[crossings]]
+    if not len(started):
+        return result
+    result['start'] = point(started[0])
+    later = crossings[crossings > started[0]]
+    finished = later[flagged[later]]
+    if len(finished):
+        later = later[later <= finished[0]]
+        result['finish'] = point(finished[0])
+        entries = np.flatnonzero(pit[1:] & ~pit[:-1]) + 1
+        entries = entries[entries > finished[0]]
+        if len(entries):
+            result['pit_entry'] = point(entries[0])
+    result['laps'] = [point(index) for index in later]
+    return result
+
+
+def clock(seconds):
+    hundredths = round(seconds * 100)
+    return f'{hundredths // 6000:02d}:{hundredths % 6000 // 100:02d},{hundredths % 100:02d}'
+
+
+def report(result):
+    def row(label, point):
+        if point is None:
+            return f'{label:<46}{"unbekannt":>10}{"unbekannt":>12}'
+        return f'{label:<46}{clock(point["time"]):>10}{point["fuel"]:>10.3f} l'
+
+    finish, laps = result['finish'], result['laps']
+    lines = [
+        f"{'Messpunkt':<46}{'Zeit':>10}{'Tank':>12}",
+        row('Aufzeichnungsbeginn', result['begin']),
+        row('Erste Startlinienüberfahrt im laufenden Rennen', result['start']),
+        row('Eigene Zieldurchfahrt unter Zielflagge', finish),
+        row('Einfahrt in die Boxengasse nach dem Ziel', result['pit_entry']),
+        row('Aufzeichnungsende', result['end']),
+        '',
+        f"Rennrunden: {len(laps) if finish else 'unbekannt'}"
+        + ('' if finish else f' (bisher {len(laps)} Überfahrten nach dem Start)'),
+    ]
+    if laps:
+        lines += ['', f"{'Runde':>5}{'Linie':>11}{'Rundenzeit':>12}{'Tank':>10}{'Verbrauch':>11}"]
+        before = result['start']
+        for number, lap in enumerate(laps, 1):
+            lines.append(f"{number:>5}{clock(lap['time']):>11}{lap['time'] - before['time']:>12.2f}"
+                         f"{lap['fuel']:>10.3f}{before['fuel'] - lap['fuel']:>11.3f}")
+            before = lap
+    return '\n'.join(lines)
+
+
+def main(argv):
+    if len(argv) != 1:
+        print(__doc__.strip().splitlines()[-1].strip())
+        return 2
+    try:
+        meta, data = read_ibt(Path(argv[0]))
+        if 'Race' not in meta['sessions']:
+            raise ValueError('Die Aufzeichnung enthält kein Rennen')
+        result = race(data, meta['sessions'].index('Race'), meta['hz'])
+    except (OSError, ValueError) as e:
+        print(e)
+        return 1
+    print(f'Aufzeichnung: {Path(argv[0]).name}')
+    print(report(result))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
