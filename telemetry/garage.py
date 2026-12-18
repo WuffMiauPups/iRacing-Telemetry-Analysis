@@ -9,6 +9,7 @@ from telemetry.lap_stats import LABELS
 from telemetry.recordings import read, summarize
 
 from telemetry.calibration import enrich
+from telemetry.ibt_analysis import index_races
 
 VERSION = 6
 
@@ -26,6 +27,8 @@ def connect(file):
     CREATE TABLE IF NOT EXISTS tyre_images (
         path TEXT, hash TEXT, name TEXT, image BLOB, PRIMARY KEY(path,hash));
     CREATE INDEX IF NOT EXISTS by_track ON files(car,track,kind);
+    CREATE TABLE IF NOT EXISTS race_results (
+        path TEXT PRIMARY KEY, stamp TEXT, grid INTEGER, finish INTEGER, class_finish INTEGER);
     CREATE TABLE IF NOT EXISTS notes (path TEXT PRIMARY KEY, note TEXT);
     """)
     db.row_factory = sqlite3.Row
@@ -111,6 +114,7 @@ def scan(dbfile, root, logs, progress=lambda *_:None, stop=lambda:False):
         stale = set(r[0] for r in db.execute("SELECT path FROM files"))-seen
         db.executemany("DELETE FROM files WHERE path=?",[(p,) for p in stale])
         db.commit()
+        index_races(db,stop)
         progress(len(inputs),len(inputs))
     finally:
         db.close()

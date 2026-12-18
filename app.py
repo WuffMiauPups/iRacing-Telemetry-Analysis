@@ -48,6 +48,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.compare_tab, "Compare")
         self.garage_tab = GarageTab(RACE_LOGS_DIR)
         self.tabs.addTab(self.garage_tab, "Data Center")
+        self.analyze_tab.bind_catalogue(self.garage_tab)
 
         self.shell = Shell(self,self.tabs,offline)
         self.setCentralWidget(self.shell)

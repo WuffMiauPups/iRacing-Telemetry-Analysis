@@ -129,6 +129,7 @@ class Importer(QThread):
 
 class GarageTab(QWidget):
     reloaded = Signal()
+    index_ready = Signal()
 
     def __init__(self, logs, dbfile=None, root=None, auto=True):
         super().__init__()
@@ -298,6 +299,7 @@ class GarageTab(QWidget):
     def start(self):
         if self.closing or self.worker is not None:
             return
+        self._before = self.db.execute("PRAGMA data_version").fetchone()[0]
         self.prev_status = self.status.text()
         self.failure = ""
         self.worker = Importer(self.dbfile,self.root,self.logs)
@@ -322,6 +324,9 @@ class GarageTab(QWidget):
                 self.reload()
             else:
                 self.status.setText(self.prev_status)
+                if self.db.total_changes!=getattr(self,"_previous_changes",None) or self._before!=self.db.execute("PRAGMA data_version").fetchone()[0]:
+                    self.index_ready.emit()
+                    self._previous_changes = self.db.total_changes
                 if self.tabs.currentWidget() is self.calibration:
                     self.refresh()
             self.rescan.setEnabled(True)
@@ -355,6 +360,7 @@ class GarageTab(QWidget):
         self.status.setToolTip(str(self.root))
         self.filter()
         self.reloaded.emit()
+        self.index_ready.emit()
 
     def open_recording(self,path):
         if not path:

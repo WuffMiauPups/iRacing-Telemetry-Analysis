@@ -140,33 +140,46 @@ class LapPlotWidget(QWidget):
             {'lap_nums': [...sorted...], 'lap_times': {...}, 'best_lap': int|None}
         or None if there was nothing plottable.
         """
+        laps_raw, lap_meta, _ = load_with_metadata(_csv_path(session_dir))
+        valid = drop_fragments(laps_raw, lap_meta)
+        return self.load_laps(valid,get_lap_times(session_dir))
+
+    def clear_laps(self,message=""):
         self.figure.clear()
+        self._legend = None
+        self._legend_to_lap.clear()
+        self._axes.clear()
         self._first_ax = None
         self._plot_data.clear()
         self._lines_by_lap.clear()
         self._set_zones(None)
-        laps_raw, lap_meta, _ = load_with_metadata(_csv_path(session_dir))
-        valid = drop_fragments(laps_raw, lap_meta)
+        if message:
+            self.figure.text(.5,.5,message,ha="center",color="#b4c1d1")
+        self.canvas.draw_idle()
+
+    def load_laps(self,valid,lap_times,skipped=None):
+        self.clear_laps()
         if not valid:
-            self.figure.text(.5,.5,"Keine vollständige Runde vorhanden",ha="center",color="#b4c1d1")
+            self.figure.text(.5,.5,"Keine darstellbaren Fahrdaten",ha="center",color="#b4c1d1")
             self.canvas.draw_idle()
             return None
 
         lap_nums = sorted(valid.keys())
-        lap_times = get_lap_times(session_dir)
-        best_lap = find_best_lap({k: v for k, v in lap_times.items() if k in valid})
-        if best_lap is None and lap_nums:
+        best_lap = find_best_lap({k:v for k,v in lap_times.items()
+                                  if k in valid and k not in (skipped or {})})
+        if best_lap is None and lap_nums and skipped is None:
             best_lap = lap_nums[0]
 
         colors = self._assign_colors(lap_nums, best_lap)
         self.lap_colors = colors
-        self._set_zones(valid.get(best_lap))
+        self._set_zones(valid.get(best_lap) or valid[lap_nums[0]])
         self._render(valid, lap_nums, lap_times, best_lap, colors)
 
         return {
             'lap_nums': lap_nums,
             'lap_times': lap_times,
             'best_lap': best_lap,
+            'skipped': skipped or {},
         }
 
     def set_lap_visible(self, lap_num, visible):
