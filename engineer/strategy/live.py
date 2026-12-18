@@ -1,0 +1,82 @@
+"""The fuel forecast of the replay, made while the race is driven.
+
+Fed one sample at a time, it finds the start, the line crossings and the
+finish of the race by the rules engineer.replay.race applies to a whole
+recording, and makes its forecast with the function the replay uses.
+"""
+
+from engineer.replay.fuel import UNLIMITED, forecast
+from engineer.replay.race import CHECKERED, NEEDED, RACING
+
+CHANNELS = NEEDED + ('SessionTimeRemain', 'SessionLapsTotal', 'IsOnTrack')
+LIMIT = 3.0  # seconds; the app takes the sim for gone after as long without a tick
+
+NO_DATA = 'keine Daten'
+STALE = 'Daten veraltet'
+WAITING = 'Rennen nicht gestartet'
+FINISHED = 'Ziel erreicht'
+FIXED = 'Rennen über eine feste Rundenzahl werden noch nicht ausgewertet'
+
+
+def sample(tick):
+    """What the forecast needs out of one tick of the reader; None if a channel is missing."""
+    if any(name not in tick.layout for name in CHANNELS):
+        return None
+    return {name: tick.layout.value(tick.data, name) for name in CHANNELS}
+
+
+class LiveFuel:
+    """One forecast per line crossing of the race held in `session`."""
+
+    def __init__(self, session, hz=60):
+        self.session, self.hz = session, hz
+        self.count = 0       # samples taken
+        self.first = None    # tick of the first of them
+        self.before = None   # whether the sample before was in the session, and where on the lap
+        self.points = []     # the start and the crossings since
+        self.row = None
+        self.note = WAITING
+        self.seen = None     # when the last sample was taken
+
+    def feed(self, values, at):
+        """Take the sample seen at `at` seconds.
+
+        Returns the forecast if the sample is the start of the race or a line
+        crossing before its finish, else None. A sample without the driver on
+        track is not taken, nor is None.
+        """
+        if values is None or not values['IsOnTrack']:
+            return None
+        index, self.count, self.seen = self.count, self.count + 1, at
+        if self.first is None:
+            self.first = values['SessionTick']
+        inside, position = values['SessionNum'] == self.session, values['LapDistPct']
+        before, self.before = self.before, (inside, position)
+        crossed = before is not None and inside and before[0] and before[1] > .9 and position < .1
+        if not crossed or self.note in (FINISHED, FIXED):
+            return None
+        if not self.points:
+            if values['SessionState'] != RACING:
+                return None
+            if values['SessionLapsTotal'] < UNLIMITED:
+                self.note = FIXED
+                return None
+        elif values['SessionFlags'] & CHECKERED:
+            self.row, self.note = None, FINISHED
+            return None
+        self.points.append({'index': index, 'time': float(values['SessionTick'] - self.first) / self.hz,
+                            'fuel': float(values['FuelLevel'])})
+        self.row, self.note = forecast(self.points, float(values['SessionTimeRemain'])), None
+        return self.row
+
+    def latest(self, now, limit=LIMIT):
+        """The forecast of the last line crossing and a note.
+
+        There is no forecast before the start, after the finish, and once the
+        last sample taken is more than `limit` seconds old; the note says which.
+        """
+        if self.seen is None:
+            return None, NO_DATA
+        if now - self.seen > limit:
+            return None, STALE
+        return self.row, self.note
