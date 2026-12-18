@@ -11,6 +11,7 @@ class SessionRecorder:
         self.logger = DataLogger(session_dir)
         self.archive = ChannelRecorder(session_dir)
         self.track_mapper = track_mapper
+        self.listeners = []  # called with every tick, on track or not
         self._reported = set()
         self._folder = session_dir
         self._last_setup = None
@@ -25,6 +26,8 @@ class SessionRecorder:
         for tick in conn.drain_ticks():
             received = True
             conn.use_tick(tick)
+            for listener in self.listeners:
+                self._guard(listener, tick)
             player_idx = conn.get('PlayerCarIdx')
             if not conn.get('IsOnTrack') or player_idx is None:
                 continue

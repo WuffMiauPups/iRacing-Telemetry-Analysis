@@ -14,6 +14,11 @@ EPS = 1e-6  # laps: 30 l at 3 l a lap are ten laps, not nine
 FIELDS = ('range', 'rest', 'state', 'missing', 'stops', 'earliest', 'latest', 'add', 'note')
 
 
+def rule(refuel):
+    """Why nothing is said about stops; None where filling up is allowed."""
+    return None if refuel is True else 'Betankung verboten' if refuel is False else 'Reglement ungeklärt'
+
+
 def plan(fuel, per_lap, laps_left, capacity=None, reserve=0.0, refuel=None):
     """What the fuel in the tank means for the laps to go.
 
@@ -26,7 +31,8 @@ def plan(fuel, per_lap, laps_left, capacity=None, reserve=0.0, refuel=None):
     `add` is what goes in at the latest one.
     """
     out = dict.fromkeys(FIELDS)
-    if None in (fuel, per_lap, laps_left) or per_lap <= 0 or laps_left < 1:
+    known = None not in (fuel, per_lap, laps_left) and all(map(math.isfinite, (fuel, per_lap, laps_left)))
+    if not known or per_lap <= 0 or laps_left < 1:
         out['note'] = 'Daten fehlen'
         return out
     if fuel <= 0:
@@ -39,7 +45,7 @@ def plan(fuel, per_lap, laps_left, capacity=None, reserve=0.0, refuel=None):
     if out['state'] == 'reicht':
         out.update(missing=0.0, stops=0)
     elif refuel is not True:
-        out['note'] = 'Betankung verboten' if refuel is False else 'Reglement ungeklärt'
+        out['note'] = rule(refuel)
     elif capacity is None:
         out['note'] = 'Tankvolumen fehlt'
     else:

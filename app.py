@@ -66,6 +66,7 @@ class MainWindow(QMainWindow):
         self.thread.setObjectName("TelemetryThread")
         self.worker = TelemetryWorker()
         self.worker.moveToThread(self.thread)
+        self.live_tab.fuel_panel.bind(self.worker)
         self.thread.started.connect(self.worker.run)
         self.worker.snapshot.connect(self.live_tab.on_snapshot, Qt.QueuedConnection)
         self.worker.snapshot.connect(self.shell.update_status, Qt.QueuedConnection)

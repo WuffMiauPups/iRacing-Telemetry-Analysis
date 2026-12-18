@@ -11,6 +11,7 @@ from gui.timing_panel import TimingPanel
 from gui.qualifying_panel import QualifyingPanel
 from gui.map_widget import MapWidget
 from gui.car_status_panel import CarStatusPanel
+from gui.fuel_panel import FuelPanel
 
 
 HEADER_QSS = """
@@ -107,6 +108,8 @@ class LiveTab(QWidget):
         times.setWidget(self.timing_panel)
         times.setMinimumHeight(155)
         left.addWidget(times, 1)
+        self.fuel_panel = FuelPanel()
+        left.addWidget(self.fuel_panel, 0)
 
         # Right column: map on top, car-status panel below.
         right = QVBoxLayout()
@@ -162,6 +165,7 @@ class LiveTab(QWidget):
         self.timing_panel.update_snapshot(snapshot)
         self.map_widget.update_snapshot(snapshot)
         self.car_status_panel.update_snapshot(snapshot)
+        self.fuel_panel.update_snapshot(snapshot)
 
     def _update_pb_label(self, snapshot):
         pb = snapshot.get('track_pb')

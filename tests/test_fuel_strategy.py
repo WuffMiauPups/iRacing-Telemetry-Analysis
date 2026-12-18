@@ -101,6 +101,9 @@ def test_empty_tank_and_missing_data():
     for fuel, per_lap, laps in ((None, 2, 10), (20, None, 10), (20, 2, None), (20, 0, 10), (20, -1, 10), (20, 2, 0)):
         assert shown(plan(fuel, per_lap, laps, capacity=30, refuel=True)) == {'note': 'Daten fehlen'}
     assert tuple(plan(None, None, None)) == FIELDS
+    # A reading that is no number is missing data, with stops allowed too.
+    for fuel, per_lap, laps in ((float('nan'), 2, 10), (20, float('nan'), 10), (20, 2, float('nan')), (float('inf'), 2, 10)):
+        assert shown(plan(fuel, per_lap, laps, capacity=30, reserve=1, refuel=True)) == {'note': 'Daten fehlen'}
 
 
 def by_trying(fuel, per_lap, laps, capacity, reserve):

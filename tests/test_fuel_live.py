@@ -136,7 +136,7 @@ def test_no_forecast_from_old_data():
             break
         engine.feed(sample(tick), at=n / HZ)
     row = engine.row
-    assert row['lap'] == 1 and LIMIT == 3.0
+    assert row['lap'] == 1 and LIMIT == 3.0  # config.TICK_STAGNATION_S as it stands
     assert engine.latest(30.0) == (row, None)
     assert engine.latest(30.0 + 3.0) == (row, None)
     assert engine.latest(30.0 + 3.05) == (None, STALE)

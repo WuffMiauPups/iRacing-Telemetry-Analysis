@@ -5,11 +5,12 @@ finish of the race by the rules engineer.replay.race applies to a whole
 recording, and makes its forecast with the function the replay uses.
 """
 
+import config
 from engineer.replay.fuel import UNLIMITED, forecast
 from engineer.replay.race import CHECKERED, NEEDED, RACING
 
 CHANNELS = NEEDED + ('SessionTimeRemain', 'SessionLapsTotal', 'IsOnTrack')
-LIMIT = 3.0  # seconds; the app takes the sim for gone after as long without a tick
+LIMIT = config.TICK_STAGNATION_S  # seconds without a tick after which the app takes the sim for gone
 
 NO_DATA = 'keine Daten'
 STALE = 'Daten veraltet'

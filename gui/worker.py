@@ -24,6 +24,7 @@ from telemetry.session_summary import generate_session_summary
 from telemetry.lap_analysis import generate_lap_analysis
 from telemetry.session_meta import write_session_meta
 from telemetry.session_history import get_track_pb
+from engineer.strategy.advice import Advisor
 
 
 RACE_LOGS_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'race_logs')
@@ -80,6 +81,11 @@ class TelemetryWorker(QObject):
         self.track_mapper = None
         self.recorder = None
         self.data_logger = None
+        self.advisor = None
+        # Reserve in litres and whether refuelling is allowed (None: not known).
+        # Set from the GUI thread as one value, like stop().
+        self.fuel_settings = (0.0, None)
+        self._fuel_error = None
 
         self._track_name = 'Unknown'
         self._session_type = 'Session'
@@ -135,6 +141,7 @@ class TelemetryWorker(QObject):
         write_session_meta(self._session_dir, self.conn, _track_key,
                             self._track_name, self._session_type)
         self.recorder = SessionRecorder(self._session_dir, self.track_mapper)
+        self._watch_fuel()
         self.conn.start_reader()
         self.data_logger = self.recorder.logger
         self._track_key = _track_key
@@ -242,6 +249,34 @@ class TelemetryWorker(QObject):
         self.recorder.process(self.conn, gap_ahead=self._cached_gap_ahead,
                               gap_behind=self._cached_gap_behind)
 
+    def _watch_fuel(self):
+        """Let the strategy see every tick the recorder gets."""
+        self.advisor = Advisor(self._session_kind, config.SAMPLE_HZ)
+        self.recorder.listeners.append(self.advisor.take)
+
+    def _session_kind(self, number):
+        sessions = (self.conn.session_info or {}).get('Sessions') or []
+        return sessions[number].get('SessionType') if 0 <= number < len(sessions) else None
+
+    def _fuel_plan(self):
+        """The finished fuel plan for the display; None if it cannot be made.
+
+        The ticks carry time.time() from the reader, so the age of the data
+        is taken on that clock.
+        """
+        try:
+            info = self.conn.driver_info or {}
+            capacity = (float(info.get('DriverCarFuelMaxLtr') or 0)
+                        * float(info.get('DriverCarMaxFuelPct') or 0)) or None
+            reserve, refuel = self.fuel_settings
+            return self.advisor.advice(time.time(), capacity, reserve, refuel)
+        except Exception as e:
+            message = f'{type(e).__name__}: {e}'
+            if message != self._fuel_error:
+                self._fuel_error = message
+                print(f'[worker] fuel plan failed: {message}')
+            return None
+
     def _build_snapshot(self, on_track, player_idx):
         """Build one snapshot dict from the current iRacing state."""
         snap = {
@@ -257,6 +292,7 @@ class TelemetryWorker(QObject):
             'map_status': 'Nicht auf der Strecke',
             'track_pb': self._track_pb,
             'track_name': self._track_name,
+            'fuel_plan': self._fuel_plan(),
             'car_status': {
                 'rpm': self.conn.get('RPM') if self.conn else None,
                 'oil_temp': self.conn.get('OilTemp') if self.conn else None,
