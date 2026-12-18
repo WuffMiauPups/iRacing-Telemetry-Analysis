@@ -17,7 +17,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 import config
-from telemetry.data_logger import DataLogger, LAP_TIME_SETTLE_TICKS
+from telemetry.data_logger import DataLogger, LAP_TIME_SETTLE_S
 from telemetry.lap_data import (
     get_lap_times,
     get_lap_times_from_ticks,
@@ -285,12 +285,12 @@ def _lap_rows(lap, lap_time, last_before, last_after, n=100, update_at=15,
     return rows
 
 
-def _write_ticks(path, rows, header=TICK_HEADER):
+def _write_ticks(path, rows, header=TICK_HEADER, hz=10):
     with open(path, 'w', encoding='utf-8', newline='') as f:
         writer = csv.DictWriter(f, fieldnames=header, extrasaction='ignore')
         writer.writeheader()
         for i, row in enumerate(rows):
-            writer.writerow(dict(row, SessionTime=i * 0.1))
+            writer.writerow(dict(row, SessionTime=i / hz))
 
 
 class TestLapTimesFromTicks(unittest.TestCase):
@@ -305,6 +305,16 @@ class TestLapTimesFromTicks(unittest.TestCase):
             _write_ticks(path, rows)
             self.assertEqual(get_lap_times_from_ticks(path),
                              {1: 90.0, 2: 88.0, 3: 89.0})
+
+    def test_60_hz_recording(self):
+        # Published 125 ticks (2.1 s) after the line.
+        rows = (_lap_rows(0, 90.0, None, None, n=600)
+                + _lap_rows(1, 88.0, None, 90.0, n=600, update_at=125)
+                + _lap_rows(2, 89.0, 90.0, 88.0, n=300, update_at=125, end_pct=0.4))
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, 'telemetry_detailed.csv')
+            _write_ticks(path, rows, hz=60)
+            self.assertEqual(get_lap_times_from_ticks(path), {0: 90.0, 1: 88.0})
 
     def test_ticks_win_over_a_shifted_summary(self):
         rows = (_lap_rows(0, 90.0, None, None)
@@ -397,16 +407,16 @@ class TestLoggerLapTime(unittest.TestCase):
         with open(os.path.join(session_dir, 'lap_summary.csv'), encoding='utf-8') as f:
             return {int(r['Lap']): r['LapTime'] for r in csv.DictReader(f)}
 
-    def _run(self, script):
+    def _run(self, script, hz=10):
         """script: list of (CarIdxLap, CarIdxLastLapTime) per tick."""
         with tempfile.TemporaryDirectory() as td:
             conn = FakeConn({'CarIdxPosition': [3], 'Speed': 50.0, 'FuelLevel': 40.0})
             logger = DataLogger(td)
             try:
-                for lap, last in script:
+                for i, (lap, last) in enumerate(script):
                     conn.values['CarIdxLap'] = [lap]
                     conn.values['CarIdxLastLapTime'] = [last]
-                    logger.log_tick(conn, 0)
+                    logger.log_tick(conn, 0, now=1000.0 + i / hz)
             finally:
                 logger.close()
             return self._summary(td)
@@ -427,8 +437,14 @@ class TestLoggerLapTime(unittest.TestCase):
         self.assertEqual(self._run(script), {1: ''})
 
     def test_unpublished_time_is_not_replaced_by_the_stale_one(self):
-        script = [(1, 91.0)] * 20 + [(2, 91.0)] * (LAP_TIME_SETTLE_TICKS + 5)
-        self.assertEqual(self._run(script), {1: ''})
+        for hz in (10, 60):
+            late = int((LAP_TIME_SETTLE_S + 0.5) * hz)
+            script = [(1, 91.0)] * 20 + [(2, 91.0)] * late + [(2, 95.0)] * 5
+            self.assertEqual(self._run(script, hz), {1: ''})
+
+    def test_60_hz_waits_two_seconds_for_the_time(self):
+        script = [(1, 91.0)] * 60 + [(2, 91.0)] * 125 + [(2, 90.4)] * 60
+        self.assertEqual(self._run(script, hz=60), {1: '90.4'})
 
     def test_row_is_written_when_the_session_ends_early(self):
         script = [(1, 91.0)] * 20 + [(2, 91.0)] * 3            # closed at once

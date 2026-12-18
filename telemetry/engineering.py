@@ -1,5 +1,6 @@
 """Distance-based comparison; no inference of tyre state or grip from controls."""
 import numpy as np
+from telemetry.channel_archive import ChannelArchive
 from telemetry.recordings import read
 from telemetry.garage import stamp
 from pathlib import Path
@@ -11,6 +12,8 @@ def lap_data(item, lap):
         raise ValueError("Aufzeichnung wurde verändert. Bitte erneut einlesen.")
     _, d = read(p)
     seg = slice(lap["i"],lap["j"])
+    if isinstance(d,ChannelArchive):
+        return d.window(lap["i"],lap["j"])
     return {k:v[seg] for k,v in d.items()}
 
 
@@ -52,15 +55,27 @@ def exits(data):
 
 def aligned(data,lap):
     x = data["LapDistPct"]
-    grid = np.linspace(0,1,1601)
+    grid = np.linspace(0,1,6001)
     # Avoid non-increasing interpolation positions at low speed.
     good = np.r_[True, x[1:]>np.maximum.accumulate(x[:-1])]
     xx = x[good]
     def series(k):
-        return np.interp(grid,xx,data[k][good]) if k in data else None
+        if k not in data or data[k].ndim>1:
+            return None
+        return np.interp(grid,xx,data[k][good])
     t = series("SessionTime")-lap["start"]
     t[0], t[-1] = 0, lap["time"]
     return grid*100,t,series
+
+
+def subsamples(data,key):
+    """Position in % and value of a channel with several samples per tick."""
+    values = data[key]
+    per_tick = values.shape[1]
+    ticks = np.arange(len(values))
+    # The last sample belongs to the tick itself, the others lead up to it.
+    when = (ticks[:,None]+(np.arange(per_tick)+1-per_tick)/per_tick).ravel()
+    return 100*np.interp(when,ticks,data["LapDistPct"]),values.ravel()
 
 
 def warnings_for(a,b):

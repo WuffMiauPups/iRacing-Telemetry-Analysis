@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from telemetry.lap_data import (
-    load_with_metadata, filter_laps, get_lap_times,
+    load_with_metadata, drop_fragments, filter_laps, get_lap_times,
 )
 from telemetry.mini_sectors import (
     compute_lap_sectors, compute_theoretical_best, N_MINI_SECTORS,
@@ -92,7 +92,7 @@ def load_compare_session(session_dir) -> Optional[CompareSession]:
     laps, lap_meta, race_bounds = load_with_metadata(csv_path)
     # Mirror AnalyzeTab: drop trivially-short laps before applying the
     # pit/green-checkered filter.
-    sized = {k: v for k, v in laps.items() if len(v) > 50 and k >= 0}
+    sized = drop_fragments(laps, lap_meta)
     kept, _reasons = filter_laps(sized, lap_meta, race_bounds, session_type)
 
     lap_times = get_lap_times(session_dir)

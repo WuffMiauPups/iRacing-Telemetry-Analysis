@@ -32,13 +32,14 @@ class TrackMapper:
         # Pre-baked lookup table built after mapping completes / loads
         self._lut = None  # list of (x, y) at TRACK_LUT_BUCKETS evenly spaced pct
 
-    def record_tick(self, lap_dist_pct, speed, yaw_north):
+    def record_tick(self, lap_dist_pct, speed, yaw_north, now=None):
         """Record a position tick during the mapping lap.
 
         Args:
             lap_dist_pct: 0.0-1.0 position around the track
             speed: Car speed in m/s
             yaw_north: Car heading relative to north in radians
+            now: time of the sample in seconds, defaults to the wall clock
         """
         if self.mapping_complete:
             return
@@ -46,7 +47,8 @@ class TrackMapper:
         if speed is None or yaw_north is None or lap_dist_pct is None:
             return
 
-        now = time.time()
+        if now is None:
+            now = time.time()
 
         if self._last_time is None:
             self._last_time = now

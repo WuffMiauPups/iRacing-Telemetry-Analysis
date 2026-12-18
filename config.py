@@ -6,7 +6,10 @@ matches what the modules used before.
 """
 
 # --- Main loop timing ---
-TICK_RATE = 0.1            # 10 Hz telemetry sampling
+SAMPLE_HZ = 60             # The sim's tick rate; every tick is recorded
+TICK_POLL_S = 0.004        # How often the reader looks for a new tick
+TICK_QUEUE_S = 120         # Ticks buffered while the consumer is busy
+TICK_RATE = 0.1            # 10 Hz processing of queued ticks + GUI snapshots
 DISPLAY_RATE = 1.0         # 1 Hz terminal refresh
 SESSION_REFRESH = 30       # Refresh session YAML every 30 s
 
@@ -47,7 +50,8 @@ MAP_WINDOW_HEIGHT = 600
 MAP_POLL_MS = 100          # Tk polling interval
 
 # --- Data logger ---
-TICK_FLUSH_INTERVAL = 100  # Flush tick CSV every N ticks
+TICK_FLUSH_INTERVAL = 60   # Flush tick CSV every N ticks
+ARCHIVE_PART_TICKS = 3600  # Ticks per file of the all-channel recording
 
 # --- Gap modes (env var IRACING_GAP_MODE overrides) ---
 GAP_MODE_DEFAULT = 'hybrid'

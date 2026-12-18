@@ -8,7 +8,8 @@ from typing import List, Optional
 import config
 
 
-# All telemetry variables to log per tick (10Hz)
+# Channels of the per-tick CSV used by the Analyze and Compare tabs. The
+# complete set of channels goes into the channel archive.
 # Optional scalar SDK channels. Missing fields are kept empty.
 EXTRA_CHANNELS = (
     "SessionNum", "YawRate", "RollRate", "PitchRate", "VertAccel",
@@ -63,8 +64,8 @@ TICK_COLUMNS = [
 
 # iRacing publishes a lap's time (CarIdxLastLapTime) up to ~2 s after the
 # S/F crossing. A finished lap's summary row is held back until the value
-# changes, or for at most this many ticks.
-LAP_TIME_SETTLE_TICKS = 50
+# changes, or for at most this many seconds.
+LAP_TIME_SETTLE_S = 5.0
 
 # Lap summary columns (one row per completed lap)
 LAP_COLUMNS = [
@@ -132,7 +133,7 @@ class DataLogger:
     """Logs telemetry data to CSV files.
 
     Creates two CSV files per session:
-    - telemetry_detailed.csv: High-frequency (10Hz) tick data
+    - telemetry_detailed.csv: one row per sim tick (60 Hz)
     - lap_summary.csv: One row per completed lap with aggregated stats
 
     Handles Practice mode quirks:
@@ -169,7 +170,7 @@ class DataLogger:
         self._last_valid_position = None  # Last position > 0
 
         # Finished lap whose official lap time the sim has not published yet:
-        # {'row': dict, 'stale_time': float|None, 'ticks': int} or None.
+        # {'row': dict, 'stale_time': float|None, 'since': float} or None.
         self._pending_lap = None
         # CarIdxLastLapTime as of the previous tick.
         self._prev_last_lap_time = None
@@ -177,12 +178,14 @@ class DataLogger:
         self._tick_count = 0
         self._start_time = time.time()
 
-    def log_tick(self, conn, player_idx, gap_ahead=None, gap_behind=None):
-        """Log one telemetry tick. Call at 10Hz."""
+    def log_tick(self, conn, player_idx, gap_ahead=None, gap_behind=None,
+                 now=None):
+        """Log one telemetry tick. `now` is the time it was captured."""
         if player_idx is None:
             return
 
-        now = time.time()
+        if now is None:
+            now = time.time()
         elapsed = now - self._start_time
 
         # Read all telemetry values
@@ -209,10 +212,10 @@ class DataLogger:
             self._last_valid_position = position
 
         row = {
-            'Timestamp': round(elapsed, 2),
+            'Timestamp': round(elapsed, 3),
             'SessionTime': conn.get('SessionTime'),
             'Lap': self._continuous_lap,
-            'LapDistPct': round(pct, 5) if pct is not None else None,
+            'LapDistPct': round(pct, 7) if pct is not None else None,
             'Speed_ms': round(speed, 2),
             'Speed_kmh': round(speed * 3.6, 1),
             'Throttle': round(throttle, 3) if throttle is not None else None,
@@ -233,7 +236,7 @@ class DataLogger:
             'FuelLevel': round(conn.get('FuelLevel') or 0, 3),
             'FuelUsePerHour': round(conn.get('FuelUsePerHour') or 0, 3),
             'LatAccel': round(conn.get('LatAccel') or 0, 3),
-            'LonAccel': round(conn.get('LonAccel') or 0, 3),
+            'LonAccel': round(conn.get('LongAccel') or 0, 3),
             'YawNorth': round(conn.get('YawNorth') or 0, 4),
             'Pitch': round(conn.get('Pitch') or 0, 4),
             'Roll': round(conn.get('Roll') or 0, 4),
@@ -259,7 +262,7 @@ class DataLogger:
             self._tick_file.flush()
 
         # --- Detect new lap (handles iRacing lap counter resets) ---
-        self._settle_pending_lap(last_lap)
+        self._settle_pending_lap(last_lap, now)
 
         if iracing_lap is not None and iracing_lap != self._iracing_lap:
             if self._iracing_lap is not None:
@@ -269,9 +272,9 @@ class DataLogger:
                 effective_pos = self._last_valid_position or position
                 self._finalize_lap(effective_pos, incidents,
                                    conn.get('FuelLevel'),
-                                   self._prev_last_lap_time)
+                                   self._prev_last_lap_time, now)
                 # The sim occasionally publishes on this very tick.
-                self._settle_pending_lap(last_lap)
+                self._settle_pending_lap(last_lap, now)
                 self._continuous_lap += 1
 
             # Start tracking new lap
@@ -288,7 +291,7 @@ class DataLogger:
         self._prev_last_lap_time = last_lap
 
     def _finalize_lap(self, current_pos, current_incidents, current_fuel,
-                      stale_lap_time):
+                      stale_lap_time, now):
         """Aggregate a completed lap and hold its summary row back until the
         sim publishes the lap time.
 
@@ -343,19 +346,18 @@ class DataLogger:
         self._pending_lap = {
             'row': row,
             'stale_time': _valid_lap_time(stale_lap_time),
-            'ticks': 0,
+            'since': now,
         }
 
-    def _settle_pending_lap(self, last_lap_time):
+    def _settle_pending_lap(self, last_lap_time, now):
         """Write the held-back lap row once its lap time is known."""
         pending = self._pending_lap
         if pending is None:
             return
-        pending['ticks'] += 1
         current = _valid_lap_time(last_lap_time)
         if current != pending['stale_time']:
             self._write_pending_lap(last_lap_time)
-        elif pending['ticks'] >= LAP_TIME_SETTLE_TICKS:
+        elif now - pending['since'] >= LAP_TIME_SETTLE_S:
             # The sim never published a new value: no valid time for this lap.
             self._write_pending_lap(None)
 

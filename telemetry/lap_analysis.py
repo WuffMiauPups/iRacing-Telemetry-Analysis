@@ -19,6 +19,7 @@ from telemetry.lap_data import (
     RESAMPLE_POINTS,
     load_and_group_laps as _load_and_group_laps,
     load_with_metadata,
+    drop_fragments,
     filter_laps,
     resample_lap as _resample_lap,
     find_best_lap,
@@ -72,8 +73,7 @@ def generate_lap_analysis(session_dir, include_all=False):
                 break
 
     # Drop laps with too little data first (pit laps, resets, aborted).
-    sized = {k: v for k, v in laps_data.items()
-             if len(v) > 50 and k >= 0}
+    sized = drop_fragments(laps_data, lap_meta)
 
     # Then apply outlap/inlap/start/finish filtering.
     valid_laps, skip_reasons = filter_laps(sized, lap_meta, race_bounds,

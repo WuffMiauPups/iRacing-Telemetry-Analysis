@@ -3,6 +3,7 @@ import time
 import struct
 
 import config
+from telemetry.tick_source import TickReader
 
 
 class IRacingConnection:
@@ -15,6 +16,8 @@ class IRacingConnection:
     def __init__(self):
         self.ir = irsdk.IRSDK()
         self.connected = False
+        self.reader = None
+        self._tick = None  # tick that get() reads from
         self._driver_info = None
         self._weekend_info = None
         self._session_info = None
@@ -69,6 +72,7 @@ class IRacingConnection:
         if hard_disconnect:
             self._reset_yaml_cache()
             self.connected = False
+            self._tick = None
             self._last_tick_value = None
             self._last_tick_change_time = 0.0
             try:
@@ -150,17 +154,43 @@ class IRacingConnection:
         return self._weekend_info
 
     @property
+    def split_time_info(self):
+        return self.get('SplitTimeInfo')
+
+    @property
+    def car_setup(self):
+        return self.get('CarSetup')
+
+    @property
     def session_info(self):
         if self._session_info is None:
             self._cache_session_data()
         return self._session_info
 
     def get(self, key):
-        """Read a variable using pyirsdk's default (unfrozen) method."""
+        """Read a variable from the current tick.
+
+        Before the first recorded tick this falls back to pyirsdk.
+        """
+        if self._tick is not None and key in self._tick.layout:
+            return self._tick.layout.value(self._tick.data, key)
         try:
             return self.ir[key]
         except Exception:
             return None
+
+    def start_reader(self):
+        """Collect every sim tick in the background from now on."""
+        self.reader = TickReader()
+        self.reader.start()
+
+    def drain_ticks(self):
+        """Ticks that arrived since the last call, oldest first."""
+        return self.reader.drain() if self.reader else []
+
+    def use_tick(self, tick):
+        """Make get() return the values of this tick."""
+        self._tick = tick
 
     def get_direct(self, key):
         """Read a variable by directly accessing the shared memory mmap.
@@ -200,20 +230,6 @@ class IRacingConnection:
         except Exception:
             return None
 
-    def freeze(self):
-        """Freeze the telemetry buffer for atomic reads of non-tire data."""
-        try:
-            self.ir.freeze_var_buffer_latest()
-        except Exception:
-            pass
-
-    def unfreeze(self):
-        """Unfreeze the buffer."""
-        try:
-            self.ir.unfreeze_var_buffer_latest()
-        except Exception:
-            pass
-
     def is_on_track(self):
         """Check if the player car is currently on track."""
         val = self.get('IsOnTrack')
@@ -223,5 +239,7 @@ class IRacingConnection:
 
     def shutdown(self):
         """Clean shutdown."""
+        if self.reader:
+            self.reader.stop()
         self.ir.shutdown()
         self.connected = False

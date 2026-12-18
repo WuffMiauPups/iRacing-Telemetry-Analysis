@@ -11,9 +11,34 @@ import os
 import sys
 from datetime import datetime
 
+from telemetry.recordings import PRIVATE_FIELDS, is_setting
 
-SCHEMA_VERSION = 2
+
+SCHEMA_VERSION = 3
 FILENAME = 'session_meta.json'
+
+
+def _scalars(section):
+    """Plain values of a session section, without anything personal."""
+    if not isinstance(section, dict):
+        return {}
+    return {k: v for k, v in section.items()
+            if not isinstance(v, (dict, list)) and k not in PRIVATE_FIELDS}
+
+
+def _flat_setup(section, path=()):
+    """Setup tree as {'Chassis / LeftFront / Camber': '-3.0 deg'}."""
+    result = {}
+    for key, value in (section or {}).items():
+        if isinstance(value, dict):
+            result.update(_flat_setup(value, path + (key,)))
+        elif is_setting(key) and value is not None:
+            result[' / '.join(path + (key,))] = str(value)[:120]
+    return result
+
+
+def _splits(section):
+    return [float(s['SectorStartPct']) for s in (section or {}).get('Sectors', [])]
 
 
 def write_session_meta(session_dir, conn, track_key, track_name, session_type):
@@ -44,6 +69,15 @@ def write_session_meta(session_dir, conn, track_key, track_name, session_type):
     except Exception as e:
         print(f"[session_meta] reading driver_info: {e}", file=sys.stderr)
 
+    details, setup, splits = {}, {}, []
+    try:
+        details = {**_scalars(wi), **_scalars((wi or {}).get('WeekendOptions')),
+                   **_scalars(di)}
+        setup = _flat_setup(getattr(conn, 'car_setup', None))
+        splits = _splits(getattr(conn, 'split_time_info', None))
+    except Exception as e:
+        print(f"[session_meta] reading session details: {e}", file=sys.stderr)
+
     meta = {
         'schema_version': SCHEMA_VERSION,
         'recording_context': {key: obj[key] for obj, keys in (
@@ -51,6 +85,9 @@ def write_session_meta(session_dir, conn, track_key, track_name, session_type):
             (di, ('DriverCarVersion', 'DriverSetupName', 'DriverSetupIsModified',
                   'DriverSetupLoadTypeName', 'DriverSetupPassedTech')))
             if isinstance(obj, dict) for key in keys if key in obj},
+        'session': details,
+        'setup': setup,
+        'splits': splits,
         'track_key': track_key,
         'track_name': track_name,
         'track_config_name': track_config_name,

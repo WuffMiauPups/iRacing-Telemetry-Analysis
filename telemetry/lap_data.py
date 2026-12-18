@@ -22,7 +22,7 @@ CHANNELS = [
 ]
 
 # Number of resampled points per lap (0-100% track position)
-RESAMPLE_POINTS = 500
+RESAMPLE_POINTS = 2000
 
 # SessionFlags bits: prefer irsdk.Flags; hard-coded fallback (verified 2026-04).
 try:
@@ -155,6 +155,19 @@ def load_with_metadata(csv_path):
     return dict(laps), dict(lap_meta), (first_green_st, first_checkered_st)
 
 
+def drop_fragments(laps, lap_meta):
+    """Remove laps with too little data to analyse, whatever the sample rate."""
+    kept = {}
+    for lap, ticks in laps.items():
+        meta = lap_meta.get(lap, {})
+        start, end = meta.get('start_session_time'), meta.get('end_session_time')
+        too_short = (start is not None and end is not None
+                     and end - start < MIN_LAP_DURATION_S)
+        if lap >= 0 and len(ticks) > MIN_LAP_TICKS and not too_short:
+            kept[lap] = ticks
+    return kept
+
+
 def filter_laps(laps, lap_meta, race_bounds, session_type, include_all=False):
     """Drop outlap/inlap/start/finish laps based on OnPitRoad + SessionFlags.
 
@@ -247,12 +260,16 @@ def find_best_lap(lap_times):
 # A sim-reported lap time must agree with the tick-level lap clock this
 # closely to be attributed to a lap.
 LAP_TIME_MATCH_TOLERANCE_S = 0.3
-# iRacing publishes LastLapTime up to ~2 s after the S/F crossing (0-19 ticks
-# at 10 Hz in the recorded sessions). A following lap with fewer ticks than
-# the first value may not have seen the update yet; a change later than the
-# second is something else (e.g. the following lap's own time).
-_MIN_TICKS_FOR_LAST_LAP_UPDATE = 30
-_MAX_TICKS_TO_PUBLISH = 40
+# iRacing publishes LastLapTime up to ~2 s after the S/F crossing. A following
+# lap shorter than the first value may not have seen the update yet; a change
+# later than the second is something else (e.g. the following lap's own time).
+_MIN_TIME_FOR_LAST_LAP_UPDATE_S = 3.0
+_MAX_TIME_TO_PUBLISH_S = 4.0
+# Recordings without a SessionTime column were sampled at 10 Hz.
+_LEGACY_TICK_S = 0.1
+# Shorter fragments (pit resets, aborted laps) are not analysed.
+MIN_LAP_TICKS = 50
+MIN_LAP_DURATION_S = 5.0
 # The lap clock is sampled one 60 Hz sim frame ahead of the track position
 # (measured: clock-at-line minus official time = 17 ms median over ~300 laps).
 _CLOCK_LEAD_S = 1.0 / 60.0
@@ -294,20 +311,28 @@ def get_lap_times_from_ticks(csv_path):
             i_clock = header.index('LapCurrentLapTime')
         except ValueError:
             return None
-        width = max(i_lap, i_pct, i_last, i_clock) + 1
+        i_time = header.index('SessionTime') if 'SessionTime' in header else None
+        width = max(i_lap, i_pct, i_last, i_clock, i_time or 0) + 1
         for row in reader:
             if len(row) < width:
                 continue
             lap = safe_float(row[i_lap])
             if lap is None:
                 continue
-            state = per_lap.setdefault(int(lap), {'n': 0, 'seq': [], 'pre': []})
-            # Every change of LastLapTime within the lap: (tick index, value).
+            state = per_lap.setdefault(
+                int(lap), {'n': 0, 'start': None, 'age': 0.0, 'seq': [], 'pre': []})
+            now = safe_float(row[i_time]) if i_time is not None else None
+            if now is None:
+                now = state['n'] * _LEGACY_TICK_S
+            if state['start'] is None:
+                state['start'] = now
+            state['age'] = now - state['start']
+            # Every change of LastLapTime within the lap: (seconds, value).
             published = safe_float(row[i_last])
             if published is not None and published <= 0:
                 published = None
             if not state['seq'] or state['seq'][-1][1] != published:
-                state['seq'].append((state['n'], published))
+                state['seq'].append((state['age'], published))
             state['n'] += 1
             pct = safe_float(row[i_pct])
             if pct is not None and pct > 0.5:
@@ -327,7 +352,7 @@ def get_lap_times_from_ticks(csv_path):
                                            lap_times.get(lap - 1))
         if official is not None:
             lap_times[lap] = round(official, 3)
-        elif following is None or following['n'] < _MIN_TICKS_FOR_LAST_LAP_UPDATE:
+        elif following is None or following['age'] < _MIN_TIME_FOR_LAST_LAP_UPDATE_S:
             lap_times[lap] = round(estimate, 3)
         # else: the sim reported no valid time for this lap (reset, tow, …).
     return lap_times
@@ -341,7 +366,7 @@ def _published_lap_time(following_seq, estimate, previous_lap_time):
                 and abs(value - estimate) <= LAP_TIME_MATCH_TOLERANCE_S)
 
     # Usual case: published a moment after the line, as the first change.
-    if len(following_seq) > 1 and following_seq[1][0] <= _MAX_TICKS_TO_PUBLISH:
+    if len(following_seq) > 1 and following_seq[1][0] <= _MAX_TIME_TO_PUBLISH_S:
         early = following_seq[1][1]
         if matches(early):
             return early

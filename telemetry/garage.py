@@ -5,9 +5,10 @@ import sqlite3
 from pathlib import Path
 from statistics import median
 
+from telemetry.lap_stats import LABELS
 from telemetry.recordings import read, summarize
 
-VERSION = 3
+VERSION = 4
 
 
 def connect(file):
@@ -120,7 +121,7 @@ def pace(laps, skip=0):
     if not clean:
         return {}
     keys = ("time","vmax","trail","full","abs_s","FuelLevel","used","TrackTempCrew",
-            "dcBrakeBias","dcABS","dcTractionControl","LF","RF","LR","RR")
+            "LF","RF","LR","RR",*LABELS)
     result = {k:median(l[k] for l in clean) for k in keys if all(k in l for l in clean)}
     result["best"] = min(l["time"] for l in clean)
     result["mad"] = median(abs(l["time"]-result["time"]) for l in clean)

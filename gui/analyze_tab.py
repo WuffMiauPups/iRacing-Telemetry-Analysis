@@ -19,6 +19,7 @@ from matplotlib.backends.backend_qtagg import NavigationToolbar2QT as Navigation
 from gui.lap_plot_widget import LapPlotWidget
 from gui.log_browser_model import LogBrowserModel
 from telemetry.lap_data import (
+    drop_fragments,
     load_with_metadata, filter_laps, get_lap_times,
 )
 from telemetry.session_meta import load_session_meta
@@ -206,7 +207,7 @@ class AnalyzeTab(QWidget):
             return
 
         session_type = _resolve_session_type(session_dir)
-        sized = {k: v for k, v in laps.items() if len(v) > 50 and k >= 0}
+        sized = drop_fragments(laps, lap_meta)
         kept, skip_reasons = filter_laps(sized, lap_meta, race_bounds, session_type)
         lap_times = get_lap_times(session_dir)
 
