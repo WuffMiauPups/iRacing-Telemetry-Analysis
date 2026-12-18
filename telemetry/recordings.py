@@ -62,7 +62,7 @@ def metadata(raw):
         if not v:
             stack.append((indent, k))
         elif is_setting(k):
-            values[" / ".join([n for _, n in stack]+[k])] = v[:120]
+            values[" / ".join([n for _, n in stack]+[k])] = v
     result["setup"] = values
     return result
 
@@ -158,6 +158,9 @@ def session_metadata(path):
     for k,v in info.get("recording_context",{}).items():
         if k.startswith(("DriverSetup","Track","BuildVersion","DriverCarVersion")):
             meta[k] = str(v)
+    history = path.with_name("setup_history.jsonl")
+    if history.exists():
+        meta["history"] = [json.loads(line) for line in history.read_text(encoding="utf-8").splitlines() if line.strip()]
     return meta
 
 

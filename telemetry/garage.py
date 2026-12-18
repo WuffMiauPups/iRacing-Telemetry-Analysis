@@ -8,7 +8,9 @@ from statistics import median
 from telemetry.lap_stats import LABELS
 from telemetry.recordings import read, summarize
 
-VERSION = 4
+from telemetry.calibration import enrich
+
+VERSION = 6
 
 
 def connect(file):
@@ -21,6 +23,9 @@ def connect(file):
         path TEXT PRIMARY KEY, stamp TEXT, kind TEXT, date TEXT,
         car TEXT, track TEXT, mode TEXT, setup TEXT, best REAL,
         clean INTEGER, total INTEGER, payload TEXT, error TEXT);
+    CREATE TABLE IF NOT EXISTS tyre_images (
+        path TEXT, hash TEXT, name TEXT, image BLOB, PRIMARY KEY(path,hash));
+    CREATE INDEX IF NOT EXISTS by_track ON files(car,track,kind);
     CREATE TABLE IF NOT EXISTS notes (path TEXT PRIMARY KEY, note TEXT);
     """)
     db.row_factory = sqlite3.Row
@@ -31,9 +36,10 @@ def stamp(path):
     stat = path.stat()
     key = f"{VERSION}:{stat.st_size}:{stat.st_mtime_ns}"
     if path.suffix.lower()==".csv":
-        side = path.with_name("session_meta.json")
-        if side.exists():
-            key += str(side.stat().st_mtime_ns)
+        for name in ("session_meta.json","setup_history.jsonl","channels/index.json","channels"):
+            side = path.parent/name
+            if side.exists():
+                key += ":" + str(side.stat().st_mtime_ns)
     return key
 
 
@@ -47,6 +53,7 @@ def describe(path, kind):
         return ("","","","",path.name,None,0,0,dict(hash=digest))
     m, data = read(path)
     laps = summarize(m, data)
+    extra = enrich(m,data,laps)
     clean = [l["time"] for l in laps if not l["reason"]]
     date = path.stem[-19:] if kind=="IBT" else path.parent.name[:16].replace("_"," ")
     sessions = m["sessions"]
@@ -54,14 +61,14 @@ def describe(path, kind):
     mode = sessions[num] if 0<=num<len(sessions) else "–"
     m["samples"] = len(data["SessionTime"])
     return (date,m["car"],m["track"],mode,m.get("DriverSetupName",""),
-            min(clean,default=None),len(clean),len(laps),dict(meta=m,laps=laps))
+            min(clean,default=None),len(clean),len(laps),dict(meta=m,laps=laps,**extra))
 
 
 def scan(dbfile, root, logs, progress=lambda *_:None, stop=lambda:False):
     root, logs = Path(root),Path(logs)
     if not (root/"telemetry").is_dir():
         raise FileNotFoundError(f"Ordner fehlt: {root / 'telemetry'}")
-    inputs = [(p,"IBT") for p in (root/"telemetry").glob("*.ibt")]
+    inputs = [(p,"IBT") for p in (root/"telemetry").rglob("*.ibt")]
     inputs += [(p,"CSV") for p in logs.glob("*/telemetry_detailed.csv")]
     inputs += [(p,"STO") for p in (root/"setups").rglob("*.sto")]
     inputs.sort(key=lambda pair:(pair[1]!="STO","ferrari296gt3" not in pair[0].name,
@@ -83,6 +90,8 @@ def scan(dbfile, root, logs, progress=lambda *_:None, stop=lambda:False):
                 sig = stamp(path)
                 if old.get(key) == sig:
                     continue
+                if kind=="CSV" and not path.stat().st_size and not (path.parent/"channels/index.json").exists():
+                    raise ValueError("CSV noch leer")
                 date,car,track,mode,name,best,clean,total,obj = describe(path,kind)
                 if kind=="STO":
                     car = path.relative_to(root/"setups").parts[0]
@@ -91,10 +100,14 @@ def scan(dbfile, root, logs, progress=lambda *_:None, stop=lambda:False):
                 payload = json.dumps(obj,ensure_ascii=False,allow_nan=False)
                 err = ""
             except Exception as e:
+                if key in old and (not path.exists() or str(e)=="Datei wird gerade geschrieben"):
+                    continue
                 date,car,track,mode,name,best,clean,total,payload = ("","","","","",None,0,0,"{}")
                 err = f"{type(e).__name__}: {e}"
             db.execute("INSERT OR REPLACE INTO files VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        (key,sig,kind,date,car,track,mode,name,best,clean,total,payload,err))
+            # Never keep the writer lock while decoding the next large file.
+            db.commit()
         stale = set(r[0] for r in db.execute("SELECT path FROM files"))-seen
         db.executemany("DELETE FROM files WHERE path=?",[(p,) for p in stale])
         db.commit()
@@ -105,6 +118,8 @@ def scan(dbfile, root, logs, progress=lambda *_:None, stop=lambda:False):
 
 def detail(db, path):
     r = db.execute("SELECT * FROM files WHERE path=?",(path,)).fetchone()
+    if r is None:
+        return None
     return dict(json.loads(r["payload"]),path=path,stamp=r["stamp"],kind=r["kind"],
                 date=r["date"],mode=r["mode"],error=r["error"])
 

@@ -15,6 +15,7 @@ from telemetry import channels
 from telemetry.lap_stats import LABELS
 from telemetry.engineering import exits,lap_data,warnings_for,pair_exits
 from gui.engineering_plot import EngineeringPlot
+from gui.calibration_tab import CalibrationTab
 from telemetry.tyre_report import tyre_report
 from telemetry.sfl_model import CAR, TRACK
 from telemetry.sfl_report import report
@@ -247,6 +248,10 @@ class GarageTab(QWidget):
         self.pit_values = table(["Session s","Runde","Ort","Rad","Mitte","Neuer Wert"])
         self.page("Reifen",self.tyre_info,self.wheels,self.pit_info,self.pit_values)
         self.page("Session",label("Fahrzeug-, Strecken- und Sessiondaten aus dem Kopf der Aufzeichnung. Fahrernamen und Kennungen werden nicht übernommen."),self.session)
+        self.calibration = CalibrationTab(self,table,label,fill)
+        self.tabs.addTab(self.calibration,"Kalibrierung")
+        self.open_calibration = button("Kalibrierung",lambda: self.tabs.setCurrentWidget(self.calibration))
+        layout.itemAt(0).layout().addWidget(self.open_calibration)
         self.kind.currentTextChanged.connect(self.filter)
         self.clean.toggled.connect(self.filter)
         self.delay = QTimer(self,singleShot=True,interval=180)
@@ -260,7 +265,10 @@ class GarageTab(QWidget):
         self.query.setText(self.settings.value("filter","") if auto else "")
         self.delay.stop()
         self.reload()
+        self.watch = QTimer(self,interval=45000)
+        self.watch.timeout.connect(self.start)
         if auto:
+            self.watch.start()
             QTimer.singleShot(100,self.start)
 
     def page(self,title,*parts):
@@ -308,6 +316,8 @@ class GarageTab(QWidget):
                 self.reload()
             else:
                 self.status.setText(self.prev_status)
+                if self.tabs.currentWidget() is self.calibration:
+                    self.refresh()
             self.rescan.setEnabled(True)
             self.browse.setEnabled(True)
             if self.failure:
@@ -319,6 +329,7 @@ class GarageTab(QWidget):
         if self.auto:
             self.settings.setValue("filter", self.query.text())
         self.closing = True
+        self.watch.stop()
         self.delay.stop()
         if self.worker:
             self.worker.requestInterruption()
@@ -362,7 +373,8 @@ class GarageTab(QWidget):
             idx = next((i for i,r in enumerate(self.showing) if r["clean"]),0)
         if rows:
             self.list.setCurrentCell(idx,0)
-            if self.b is None or self.b["path"]!=self.showing[idx]["path"]:
+            if (self.b is None or self.b["path"]!=self.showing[idx]["path"]
+                    or self.b["stamp"]!=self.showing[idx]["stamp"]):
                 self.select(idx)
         else:
             self.select(-1)
@@ -391,6 +403,7 @@ class GarageTab(QWidget):
         meta = item.get("meta",{})
         self.simulate.setVisible(item.get("kind")=="IBT" and meta.get("car")==CAR
                                  and meta.get("track")==TRACK and bool(valid))
+        self.open_calibration.setEnabled("meta" in item)
         self.tabs.setEnabled("meta" in item)
         self.tabs.setVisible("meta" in item)
         if "meta" not in item:
@@ -465,6 +478,8 @@ class GarageTab(QWidget):
             rows = []
             for n,l in enumerate(laps):
                 reason = l["reason"] or ("Ausgelassen" if n<self.skip.value() else "OK")
+                if l.get("affected"):
+                    reason += " · S " + ", ".join(map(str,l["affected"]))
                 rows.append([l["lap"],clock(l["time"]),fmt(l.get("trail")),fmt(l.get("lock"),1),fmt(l.get("vmax"),1),
                              fmt(l.get("full"),1),fmt(l.get("abs_s")),fmt(l.get("FuelLevel"),1),
                              fmt(l.get("TrackTempCrew"),1),reason])
@@ -546,6 +561,8 @@ class GarageTab(QWidget):
                              "ja" if key in b else "—",*stats,
                              self.catalogue.get(key,{}).get("desc","")))
             fill(self.channels,rows)
+        elif self.tabs.currentWidget() is self.calibration:
+            self.calibration.update_item()
         elif tab==10:
             a = self.a["meta"].get("session",{}) if self.a else {}
             b = self.b["meta"].get("session",{})

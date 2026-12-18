@@ -33,7 +33,7 @@ def _flat_setup(section, path=()):
         if isinstance(value, dict):
             result.update(_flat_setup(value, path + (key,)))
         elif is_setting(key) and value is not None:
-            result[' / '.join(path + (key,))] = str(value)[:120]
+            result[' / '.join(path + (key,))] = str(value)
     return result
 
 
@@ -116,3 +116,25 @@ def load_session_meta(session_dir):
     except Exception as e:
         print(f"[session_meta] loading {path}: {e}", file=sys.stderr)
         return None
+
+
+def capture_setup(folder, conn, previous=None):
+    """Append changed live setups with a simulator clock, including practice → race."""
+    from telemetry.calibration import digest, settings
+    try:
+        session = conn.get("SessionNum")
+        clock = conn.get("SessionTime")
+        values = _flat_setup(conn.car_setup)
+        if not values or clock is None or session is None:
+            return previous
+        key = (int(session), digest(values))
+        if key != previous:
+            record = dict(session=int(session), time=float(clock), setup=values,
+                          id=digest(settings({"setup":values})))
+            line = json.dumps(record,ensure_ascii=False,allow_nan=False)
+            with open(os.path.join(folder,"setup_history.jsonl"),"a",encoding="utf-8") as f:
+                f.write(line+"\n")
+        return key
+    except Exception as exc:
+        print(f"[setup history] {exc}",file=sys.stderr)
+        return previous
