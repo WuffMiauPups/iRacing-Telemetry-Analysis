@@ -271,6 +271,10 @@ class TelemetryWorker(QObject):
         if not (on_track and player_idx is not None):
             return snap
 
+        snap["drive"] = {key:self.conn.get(channel) for key,channel in (
+            ("speed","Speed"),("gear","Gear"),("position","PlayerCarPosition"),("lap","Lap"),
+            ("fuel","FuelLevel"),("brake","Brake"),("throttle","Throttle"))}
+
         # Track mapping (first lap only, fed by the recorder)
         if not self.track_mapper.mapping_complete:
             if self.track_mapper.try_finish_mapping() and not self._track_saved:

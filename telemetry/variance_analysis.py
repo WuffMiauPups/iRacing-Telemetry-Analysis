@@ -198,30 +198,30 @@ def build_variance_figure(brake_clusters, throttle_clusters,
         return None
 
     panels = [
-        (brake_clusters,    '#ff5555', 'Bremspunkt-Konsistenz (harte Bremszonen)'),
+        (brake_clusters,    '#ff816f', 'Bremspunkt-Konsistenz (harte Bremszonen)'),
         (throttle_clusters, '#55ff55', 'Throttle-Release Konsistenz (Lift-Punkte)'),
         (steering_clusters, '#7fb8e8', 'Kurven-Einlenken Konsistenz (Turn-in Punkte)'),
     ]
 
     if figure is None:
-        figure = Figure(figsize=(18, 12), facecolor='#1a1a2e')
+        figure = Figure(figsize=(18, 12), facecolor='#10161e')
     else:
         figure.clear()
-        figure.patch.set_facecolor('#1a1a2e')
+        figure.patch.set_facecolor('#10161e')
 
     n = len(panels)
     axes = [figure.add_subplot(n, 1, i + 1) for i in range(n)]
 
     for ax, (clusters, color, title) in zip(axes, panels):
-        ax.set_facecolor('#16213e')
+        ax.set_facecolor('#151d27')
         ax.tick_params(colors='white', labelsize=9)
         ax.grid(True, alpha=0.15, color='white', axis='y')
         for spine in ax.spines.values():
-            spine.set_color('#333333')
+            spine.set_color('#344252')
 
         if not clusters:
             ax.text(0.5, 0.5, 'Keine konsistenten Events erkannt',
-                    color='#888888', ha='center', va='center',
+                    color='#a2b1c4', ha='center', va='center',
                     transform=ax.transAxes, fontsize=11)
             ax.set_title(title, color='white', fontsize=12, fontweight='bold')
             continue

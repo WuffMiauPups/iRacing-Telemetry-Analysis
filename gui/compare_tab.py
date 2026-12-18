@@ -21,6 +21,8 @@ from PySide6.QtWidgets import (
     QSplitter, QTableView, QTreeView, QVBoxLayout, QWidget,
 )
 
+from gui.style import icon
+from gui.session_view import configure_tree, search_box
 from gui.compare_plot_widget import COLOR_A, COLOR_B, ComparePlotWidget
 from gui.log_browser_model import LogBrowserModel
 from telemetry.session_compare import (
@@ -44,8 +46,8 @@ def _fmt_delta(seconds):
 
 SECTOR_HEADERS = ['Sektor', 'A [s]', 'B [s]', 'Δ (B−A)', 'schneller']
 
-GREEN_BG = QColor(20, 70, 35)
-RED_BG = QColor(90, 25, 30)
+GREEN_BG = QColor(43, 73, 52)
+RED_BG = QColor(96, 48, 47)
 
 
 class CompareTab(QWidget):
@@ -62,13 +64,16 @@ class CompareTab(QWidget):
     # ------------------------------------------------------------------ UI
     def _build_ui(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(8, 8, 8, 8)
+        root.setContentsMargins(16, 14, 16, 14)
 
         # Top row — two session pickers side by side.
         pickers_row = QHBoxLayout()
         pickers_row.addWidget(self._build_picker('A'), 1)
         pickers_row.addWidget(self._build_picker('B'), 1)
-        root.addLayout(pickers_row, 2)
+        self.pickers = QWidget()
+        pickers_row.setContentsMargins(0,0,0,0)
+        self.pickers.setLayout(pickers_row)
+        root.addWidget(self.pickers, 2)
 
         # Lap dropdowns + summary header.
         header_row = QHBoxLayout()
@@ -85,13 +90,14 @@ class CompareTab(QWidget):
         header_row.addWidget(QLabel("Runde B:"))
         header_row.addWidget(self.lap_b_combo)
         header_row.addStretch(1)
+        self.collapse = QPushButton("Auswahl ausblenden")
+        self.collapse.setCheckable(True)
+        self.collapse.toggled.connect(self.toggle_pickers)
+        header_row.addWidget(self.collapse)
         root.addLayout(header_row)
 
         self.summary_label = QLabel('Zwei Sessions wählen …')
-        self.summary_label.setStyleSheet(
-            'color: #dddddd; font-family: Consolas; font-size: 11px;'
-            ' padding: 6px; background: #16213e;'
-        )
+        self.summary_label.setObjectName("summary")
         self.summary_label.setWordWrap(True)
         root.addWidget(self.summary_label)
 
@@ -112,26 +118,27 @@ class CompareTab(QWidget):
         self.table = QTableView()
         self.table.setAlternatingRowColors(True)
         self.table.setSortingEnabled(False)  # numeric cols stored as text
-        self.table.setStyleSheet(
-            'QTableView { background: #16213e; color: #ffffff;'
-            ' gridline-color: #333333; alternate-background-color: #1a2a45; }'
-            ' QHeaderView::section { background: #0f1a2e; color: #ffffff;'
-            ' padding: 4px; border: 1px solid #333333; }'
-        )
+        self.table.setShowGrid(False)
+        self.table.verticalHeader().hide()
+        self.table.setMinimumWidth(355)
         self.table_model = QStandardItemModel()
         self.table.setModel(self.table_model)
         self._reset_table_headers()
         bottom.addWidget(self.table)
-        bottom.setStretchFactor(0, 7)
-        bottom.setStretchFactor(1, 3)
+        bottom.setSizes([930,385])
+        bottom.setStretchFactor(0,1)
         root.addWidget(bottom, 5)
+
+    def toggle_pickers(self,hidden):
+        self.pickers.setVisible(not hidden)
+        self.collapse.setText("Auswahl zeigen" if hidden else "Auswahl ausblenden")
 
     def _build_picker(self, side):
         """Build one of the two session picker columns. `side` is 'A' or 'B'."""
         wrap = QFrame()
-        wrap.setFrameShape(QFrame.StyledPanel)
+        wrap.setObjectName("picker")
         layout = QVBoxLayout(wrap)
-        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setContentsMargins(8, 6, 8, 8)
 
         hdr = QHBoxLayout()
         color = COLOR_A if side == 'A' else COLOR_B
@@ -139,12 +146,12 @@ class CompareTab(QWidget):
         label.setStyleSheet(f'color: {color}; font-weight: bold; font-size: 12px;')
         hdr.addWidget(label)
 
-        refresh_btn = QPushButton("↻")
-        refresh_btn.setFixedWidth(30)
+        refresh_btn = QPushButton(icon("refresh"),"")
+        refresh_btn.setFixedWidth(38)
         refresh_btn.setToolTip("Liste neu einlesen")
         refresh_btn.clicked.connect(self.refresh_logs)
+        hdr.addSpacing(8)
         hdr.addWidget(refresh_btn)
-        hdr.addStretch(1)
         layout.addLayout(hdr)
 
         tree = QTreeView()
@@ -152,6 +159,9 @@ class CompareTab(QWidget):
         tree.setSelectionMode(QTreeView.SingleSelection)
         model = LogBrowserModel(self._race_logs_dir)
         tree.setModel(model)
+        search = search_box(tree)
+        hdr.insertWidget(1,search,1)
+        tree.search = search
 
         if side == 'A':
             self.tree_a = tree
@@ -176,8 +186,8 @@ class CompareTab(QWidget):
     def refresh_logs(self):
         self.model_a.rescan()
         self.model_b.rescan()
-        self.tree_a.expandAll()
-        self.tree_b.expandAll()
+        for tree in (self.tree_a,self.tree_b):
+            configure_tree(tree,tree.search)
 
     # ------------------------------------------------------------ Slots
     @Slot()
@@ -212,6 +222,13 @@ class CompareTab(QWidget):
             self.summary_label.setText(f'Fehler beim Laden von {side}: {e}')
 
         if cs is None:
+            if side=="A":
+                self._session_a = None
+                self.lap_a_combo.clear()
+            else:
+                self._session_b = None
+                self.lap_b_combo.clear()
+            self._render()
             self.summary_label.setText(
                 f'Session {side} enthält keine gültige Telemetrie.')
             return

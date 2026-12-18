@@ -15,18 +15,18 @@ import config
 
 
 CAR_COLORS = [
-    '#FFD700', '#C0C0C0', '#CD7F32', '#00FF00', '#00CCFF', '#FFFFFF',
+    '#FFD700', '#C0C0C0', '#CD7F32', '#6edace', '#79adfc', '#FFFFFF',
 ]
-PLAYER_COLOR = '#FF00FF'
-TRACK_COLOR = '#444444'
-CENTER_COLOR = '#555555'
-BG_COLOR = '#1a1a2e'
+PLAYER_COLOR = '#c0f55b'
+TRACK_COLOR = '#566779'
+CENTER_COLOR = '#8c9cb0'
+BG_COLOR = '#151b23'
 MARGIN = 40
 
 
 def _car_color(position):
     if position <= 0:
-        return '#555555'
+        return '#8c9cb0'
     if position <= 3:
         return CAR_COLORS[position - 1]
     if position <= 10:
@@ -39,7 +39,7 @@ def _car_color(position):
 class MapWidget(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumSize(config.GUI_MAP_MIN_W, config.GUI_MAP_MIN_H)
+        self.setMinimumSize(300, 210)
         self.setAutoFillBackground(True)
 
         pal = self.palette()
@@ -109,10 +109,14 @@ class MapWidget(QWidget):
         p.setRenderHint(QPainter.Antialiasing, True)
         p.fillRect(self.rect(), QColor(BG_COLOR))
 
+        p.setPen(QColor("#24303c"))
+        for x in range(20,self.width(),24):
+            for y in range(40,self.height()-22,24):
+                p.drawPoint(x,y)
         # Title
         p.setPen(QColor('#FFFFFF'))
-        p.setFont(QFont('Consolas', 14, QFont.Bold))
-        p.drawText(QRectF(0, 4, self.width(), 20), Qt.AlignHCenter, 'TRACK MAP')
+        p.setFont(QFont('Segoe UI', 9, QFont.DemiBold))
+        p.drawText(QRectF(16, 11, self.width()-32, 20), Qt.AlignLeft, 'STRECKE')
 
         # Mapping progress screen
         if self._outline_path is None and self._mapping_progress is not None:
@@ -122,7 +126,7 @@ class MapWidget(QWidget):
 
         # Waiting screen
         if self._outline_path is None:
-            p.setPen(QColor('#888888'))
+            p.setPen(QColor('#a8b7c8'))
             p.setFont(QFont('Consolas', 12))
             p.drawText(self.rect(), Qt.AlignCenter,
                        self._map_status or 'Warte auf Streckendaten …')
@@ -155,12 +159,12 @@ class MapWidget(QWidget):
             self._paint_car(p, car)
 
         # Footer: status + car count
-        p.setPen(QColor('#888888'))
+        p.setPen(QColor('#a8b7c8'))
         p.setFont(QFont('Consolas', 8))
         p.drawText(QRectF(8, self.height() - 18, self.width() - 16, 14),
                    Qt.AlignLeft, self._map_status)
         p.drawText(QRectF(8, self.height() - 18, self.width() - 16, 14),
-                   Qt.AlignRight, f"{len(self._cars)} Autos auf der Strecke")
+                   Qt.AlignRight, "1 Auto auf der Strecke" if len(self._cars)==1 else f"{len(self._cars)} Autos auf der Strecke")
 
         p.end()
 
@@ -168,7 +172,7 @@ class MapWidget(QWidget):
         x, y = car.get('x', 0), car.get('y', 0)
         sx, sy = self._to_screen(x, y)
         is_player = car.get('is_player', False)
-        radius = 8 if is_player else 5
+        radius = 9 if is_player else 5
         color = QColor(PLAYER_COLOR if is_player else _car_color(car.get('position', 0)))
 
         p.setBrush(QBrush(color))
@@ -189,7 +193,7 @@ class MapWidget(QWidget):
 
     def _paint_progress(self, p):
         pct = self._mapping_progress
-        p.setPen(QColor('#888888'))
+        p.setPen(QColor('#a8b7c8'))
         p.setFont(QFont('Consolas', 12))
         p.drawText(self.rect(), Qt.AlignCenter,
                    f"Strecke wird erfasst …  {int(pct * 100)}%\nFahre die erste Runde weiter.")
@@ -198,7 +202,7 @@ class MapWidget(QWidget):
         bar_h = 18
         bx = (self.width() - bar_w) // 2
         by = self.height() // 2 + 40
-        p.setPen(QColor('#555555'))
+        p.setPen(QColor('#8c9cb0'))
         p.setBrush(QColor(BG_COLOR))
         p.drawRect(bx, by, bar_w, bar_h)
         p.setPen(Qt.NoPen)

@@ -4,6 +4,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox,
                                QPushButton, QTabWidget, QVBoxLayout, QWidget)
+from gui.session_view import timestamp
+from gui.style import icon
 from telemetry.calibration import attach, candidates, changes, export_sessions, settings
 
 
@@ -28,7 +30,7 @@ class CalibrationTab(QTabWidget):
         self.images = table(["Titel", "Bild-ID"])
         self.images.cellDoubleClicked.connect(self.preview)
         self.images.setMaximumHeight(115)
-        self.page("Reifen & Bilder",label("Nur Änderungen von Verschleiß oder Karkassentemperatur in der Box oder bis 10 s danach. Neue Reifen sind möglich. A/M/I = außen, Mitte, innen. Bilder gehören zur ausgewählten Datei."),
+        self.page("Reifen && Bilder",label("Nur Änderungen von Verschleiß oder Karkassentemperatur in der Box oder bis 10 s danach. Neue Reifen sind möglich. A/M/I = außen, Mitte, innen. Bilder gehören zur ausgewählten Datei."),
                   self.pits, self.images, self.actions(("Bild zuordnen…",self.add_image),
                   ("Ansehen",self.preview),("Zuordnung entfernen",self.remove_image)))
 
@@ -37,6 +39,8 @@ class CalibrationTab(QTabWidget):
         layout = QHBoxLayout(bar)
         for text, action in items:
             button = QPushButton(text)
+            if action==self.export:
+                button.setIcon(icon("export"))
             button.clicked.connect(action)
             layout.addWidget(button)
         return bar
@@ -56,12 +60,15 @@ class CalibrationTab(QTabWidget):
         self.description.setText(
             "Automatische Suche für die oben gewählte Runde · je Datei der ähnlichste Treffer. Δ zählt geänderte Setup-Felder."
             if self.hits else "Keine passende externe Runde. Nur vollständige IBT-Runden mit bekannten Bedingungen und Setup werden verglichen. CSV läuft separat.")
-        self.fill(self.matches,[(date,l["lap"],f"{l['time']:.3f}",l["FuelLevel"],l["TrackTempCrew"],
+        self.fill(self.matches,[(timestamp(date),l["lap"],f"{l['time']:.3f}",l["FuelLevel"],l["TrackTempCrew"],
                                  l["AirTemp"],round(l["WindVel"],2),l["TrackWetness"],len(diff))
                                 for _,_,date,l,diff in self.hits])
+        for i in range(self.matches.rowCount()):
+            for j in range(1,self.matches.columnCount()):
+                self.matches.item(i,j).setTextAlignment(Qt.AlignCenter)
         rows = []
         if previous:
-            rows.extend((previous[0],k,x,y) for k,x,y in previous[1])
+            rows.extend((timestamp(previous[0]),k,x,y) for k,x,y in previous[1])
         last = settings(m)
         for r in m.get("history",[]):
             now = settings(r)

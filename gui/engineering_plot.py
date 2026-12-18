@@ -3,6 +3,7 @@ import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from PySide6.QtWidgets import QWidget,QVBoxLayout,QHBoxLayout,QComboBox,QLabel
+from gui.chart_style import caption
 from telemetry.engineering import aligned,lap_data,subsamples
 
 DEG = 180/np.pi
@@ -73,7 +74,7 @@ class EngineeringPlot(QWidget):
         self.info = QLabel()
         self.info.setWordWrap(True)
         layout.addWidget(self.info)
-        self.figure = Figure(figsize=(5,4),facecolor="#101e2b")
+        self.figure = Figure(figsize=(5,4),facecolor="#10161e")
         self.canvas = FigureCanvasQTAgg(self.figure)
         self.toolbar = NavigationToolbar2QT(self.canvas,self)
         layout.addWidget(self.toolbar)
@@ -117,6 +118,7 @@ class EngineeringPlot(QWidget):
             return
         self._offer_channels(curves)
         key = self.single.currentText()
+        self.single.setToolTip(key if key!=WHOLE_GROUP else "Einzelkanal auswählen")
         group = GROUPS[self.group.currentText()]
         if key!=WHOLE_GROUP:
             group = [("Speed","km/h",3.6),(key,key,1)]
@@ -128,13 +130,14 @@ class EngineeringPlot(QWidget):
         axes = self.figure.subplots(len(group)+int(len(curves)==2),1,sharex=True,squeeze=False)[:,0]
         self.figure.subplots_adjust(left=.14,right=.98,top=.98,bottom=.1,hspace=.17)
         for ax in axes:
-            ax.set_facecolor("#14293a")
+            ax.set_facecolor("#151d27")
             ax.tick_params(colors="#b9cddd",labelsize=8)
-            ax.grid(color="#294153",linewidth=.65)
+            ax.grid(color="#303c4b",linewidth=.65)
             for s in ax.spines.values():
                 s.set_visible(False)
         for ax,(key,label,factor) in zip(axes,group):
-            ax.set_ylabel(label,color="white",fontsize=8)
+            caption(ax,label if len(label)<14 else label[:12]+"…")
+
             for tag,color,data,(x,t,series) in curves:
                 if key.endswith("_ST") and key in data:
                     x,vals = subsamples(data,key)
@@ -146,7 +149,7 @@ class EngineeringPlot(QWidget):
             axes[-1].axhline(0,color="white",lw=.6)
             axes[-1].plot(curves[0][3][0],curves[1][3][1]-curves[0][3][1],
                           color="#ffdb83",lw=1.35)
-            axes[-1].set_ylabel("Δ s",color="white",fontsize=8)
+            caption(axes[-1],"Δ","s")
         axes[-1].set_xlim(0,100)
         axes[-1].set_xlabel("Rundenposition in %",color="white",fontsize=9)
         self.canvas.draw_idle()

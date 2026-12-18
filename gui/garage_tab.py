@@ -16,6 +16,8 @@ from telemetry.lap_stats import LABELS
 from telemetry.engineering import exits,lap_data,warnings_for,pair_exits
 from gui.engineering_plot import EngineeringPlot
 from gui.calibration_tab import CalibrationTab
+from gui.style import text as ui_text, icon, LIME
+from gui.session_view import SessionRow, LapOverview, timestamp
 from telemetry.tyre_report import tyre_report
 from telemetry.sfl_model import CAR, TRACK
 from telemetry.sfl_report import report
@@ -80,7 +82,7 @@ def table(head):
     w = QTableWidget(0,len(head))
     w.setHorizontalHeaderLabels(head)
     w.verticalHeader().hide()
-    w.verticalHeader().setDefaultSectionSize(26)
+    w.verticalHeader().setDefaultSectionSize(32)
     w.setEditTriggers(QAbstractItemView.NoEditTriggers)
     w.setSelectionBehavior(QAbstractItemView.SelectRows)
     w.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -126,29 +128,12 @@ class Importer(QThread):
 
 
 class GarageTab(QWidget):
+    reloaded = Signal()
+
     def __init__(self, logs, dbfile=None, root=None, auto=True):
         super().__init__()
         self.setObjectName("garage")
         self.setAttribute(Qt.WA_StyledBackground, True)
-        self.setStyleSheet("""
-            QWidget#garage {background:#0f1b28}
-            #garage QWidget {color:#dae6f2; font-family:'Segoe UI'; font-size: 13px}
-            #garage QLabel {background:transparent}
-            #garage QTableWidget, #garage QPlainTextEdit {background:#102131;alternate-background-color:#14293a;
-                border:1px solid #263d4f;selection-background-color:#235669;selection-color:white}
-            #garage QHeaderView {background:#203649}
-            #garage QHeaderView::section {background:#203649;color:#adc6de;padding:5px;border:none}
-            #garage QPushButton, #garage QLineEdit, #garage QSpinBox, #garage QComboBox {
-                border:1px solid #385366; border-radius:4px;padding:5px 8px; background:#172e42}
-            #garage QPushButton:hover {background:#24526a}
-            #garage QPushButton:disabled {color:#8492a1}
-            #garage QComboBox QAbstractItemView {background:#14293a;color:#ecf6ff}
-            #garage QTabWidget::pane {border:1px solid #284353; background:#101e2b}
-            #garage QTabBar::tab {padding:8px 10px;background:#172e42;border-bottom:2px solid #172e42}
-            #garage QTabBar::tab:selected {color:#5ce1cd;border-color:#5ce1cd}
-            #garage QSplitter::handle {background:#263d4f}
-            #garage QToolBar {background:#dce7ee;color:#153042}
-        """)
         self.settings = QSettings("TelemetryLab","GarageV2")
         docs = Path(QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation))
         self.root = Path(root or self.settings.value("root",str(docs/"iRacing")))
@@ -161,13 +146,17 @@ class GarageTab(QWidget):
         self.showing = []
         self.closing = False
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16,12,16,14)
+        layout.setSpacing(12)
         self.status = label()
-        self.status.setStyleSheet("font-weight:600;color:#5ce1cd")
+        self.status.setObjectName("muted")
         self.status.setMinimumWidth(280)
         self.rescan = button("Aktualisieren",self.start)
         self.browse = button("iRacing-Ordner…",self.choose)
-        row(layout,self.status,self.browse,self.rescan)
-        layout.itemAt(0).layout().setStretch(0,1)
+        self.browse.setIcon(icon("folder"))
+        self.rescan.setIcon(icon("refresh"))
+        row(layout,ui_text("Aufzeichnungen","title"),self.status,self.browse,self.rescan)
+        layout.itemAt(0).layout().setStretch(1,1)
         split = QSplitter()
         layout.addWidget(split)
         left = QWidget()
@@ -178,25 +167,34 @@ class GarageTab(QWidget):
         self.query = QLineEdit()
         self.query.setPlaceholderText("Auto, Strecke, Datum, Setup …")
         self.query.setClearButtonEnabled(True)
+        self.query.addAction(icon("search"),QLineEdit.LeadingPosition)
         self.clean = QCheckBox("Mit Runden")
         row(library,self.kind,self.query,self.clean)
-        self.list = table(["Datum","Auto","Strecke","Bestzeit","Runden"])
+        self.list = table(["Aufzeichnung"])
+        self.list.setItemDelegate(SessionRow(self.list))
+        self.list.setMouseTracking(True)
+        self.list.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.list.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         library.addWidget(self.list)
+
         self.count = label()
+        self.count.setObjectName("muted")
         library.addWidget(self.count)
         self.pin = button("Auswahl als A merken",self.pin_a)
         self.unpin = button("A lösen",self.reset_a)
         row(library,self.pin,self.unpin)
         self.ref = label("Wähle eine Referenzrunde für A. Danach eine zweite Runde oder Datei für B.")
+        self.ref.setObjectName("muted")
         library.addWidget(self.ref)
         split.addWidget(left)
         right = QWidget()
         work = QVBoxLayout(right)
         work.setContentsMargins(4,0,0,0)
         self.title = label()
-        self.title.setStyleSheet("font-size:17px;font-weight:600")
+        self.title.setStyleSheet("font-size:18px;font-weight:600")
         self.desc = label()
         work.addWidget(self.title)
+        self.desc.setObjectName("muted")
         work.addWidget(self.desc)
         self.lap = QComboBox()
         self.skip = QSpinBox()
@@ -207,13 +205,17 @@ class GarageTab(QWidget):
         self.job = None
         self.simulate = button("SFL simulieren",self.run_simulation)
         self.simulate.setToolTip("Prognose aus Fixed-Dateien derselben Version gegen die ausgewählte Aufzeichnung testen")
+        self.export.setIcon(icon("export"))
+        self.simulate.setObjectName("primary")
         row(work,self.lap,self.skip,self.export,self.simulate)
         self.tabs = QTabWidget()
         work.addWidget(self.tabs)
         split.addWidget(right)
-        split.setSizes([490,860])
+        split.setSizes([355,1000])
+        split.setStretchFactor(1,1)
         split.setChildrenCollapsible(False)
         self.laps = table(["R","Zeit","Überl. s","Lenk. max °","Vmax","Vollgas %","ABS s","Start l","Asphalt °C","Wertung"])
+        self.laps.horizontalHeader().setMinimumSectionSize(46)
         self.pace = table(["Messwert","A","B","B − A"])
         self.zones = table(["Bremse % Strecke","Min km/h","Überl. s","Lenkung °","95 % nach s","Lupfer pp","Δ 95 % s","Δ Lupfer pp"])
         self.config = table(["Parameter","A","B"])
@@ -228,7 +230,9 @@ class GarageTab(QWidget):
         self.zoneinfo = label()
         self.only_diff = QCheckBox("Nur Änderungen anzeigen")
         self.only_diff.toggled.connect(self.setup_diff)
-        self.page("Runden",self.lapinfo,self.laps)
+        self.overview = LapOverview(self.pick_lap,clock)
+        self.lapinfo.setObjectName("muted")
+        self.page("Runden",self.overview,self.laps,self.lapinfo)
         self.page("Vergleich",self.paceinfo,self.pace)
         self.tabs.addTab(self.chart,"Kurven")
         self.page("Exits",self.zoneinfo,self.zones)
@@ -251,6 +255,8 @@ class GarageTab(QWidget):
         self.calibration = CalibrationTab(self,table,label,fill)
         self.tabs.addTab(self.calibration,"Kalibrierung")
         self.open_calibration = button("Kalibrierung",lambda: self.tabs.setCurrentWidget(self.calibration))
+        self.open_calibration.setIcon(icon("sliders","#192010"))
+        self.open_calibration.setObjectName("primary")
         layout.itemAt(0).layout().addWidget(self.open_calibration)
         self.kind.currentTextChanged.connect(self.filter)
         self.clean.toggled.connect(self.filter)
@@ -303,7 +309,7 @@ class GarageTab(QWidget):
         self.worker.start(QThread.LowPriority)
 
     def progress(self,n,total):
-        self.status.setText(f"Lokaler Import   {n} / {total}     ·     {self.root}")
+        self.status.setText(f"    Import   {n} / {total}")
 
     def failed(self,msg):
         self.failure = msg
@@ -345,9 +351,24 @@ class GarageTab(QWidget):
             self.reset_a()
         nums = [sum(r["kind"]==k and not r["error"] for r in self.records) for k in ("IBT","CSV","STO")]
         errors = sum(bool(r["error"]) for r in self.records)
-        self.status.setText(f"Data Center    ·    {nums[0]} IBT    /    {nums[1]} CSV    /    {nums[2]} Setups    ·    {errors} Hinweise")
+        self.status.setText(f"    {nums[0]} IBT    /    {nums[1]} CSV    /    {nums[2]} Setups    ·    {errors} Hinweise")
         self.status.setToolTip(str(self.root))
         self.filter()
+        self.reloaded.emit()
+
+    def open_recording(self,path):
+        if not path:
+            return
+        self.kind.setCurrentText("IBT")
+        self.query.clear()
+        self.delay.stop()
+        self.filter()
+        self.tabs.setCurrentIndex(0)
+        for i,r in enumerate(self.showing):
+            if r["path"]==path:
+                self.list.setCurrentCell(i,0)
+                self.list.scrollToItem(self.list.item(i,0))
+                break
 
     def filter(self):
         k = self.kind.currentText()
@@ -358,16 +379,25 @@ class GarageTab(QWidget):
             and (not self.clean.isEnabled() or not self.clean.isChecked() or r["clean"])
             and all(w in " ".join(r[c] for c in ("path","car","track","mode","setup","error","date")).casefold() for w in words)]
         self.count.setText(f"{len(self.showing)} Dateien  ·  {sum(r['clean'] for r in self.showing)} gefilterte Runden")
-        if k in ("IBT","CSV"):
-            self.list.setHorizontalHeaderLabels(["Datum","Auto","Strecke","Bestzeit","Runden"])
-            rows = [(r["date"][:16],r["car"],r["track"],clock(r["best"]),f"{r['clean']}/{r['total']}") for r in self.showing]
+        sessions = k in ("IBT","CSV")
+        self.list.horizontalHeader().setVisible(not sessions)
+        self.list.blockSignals(True)
+        self.list.setColumnCount(1 if sessions else 5)
+        self.list.horizontalHeader().setStretchLastSection(sessions)
+        self.list.verticalHeader().setDefaultSectionSize(59 if sessions else 32)
+        self.list.blockSignals(False)
+        if sessions:
+            rows = [(r["track"],) for r in self.showing]
+            fill(self.list,rows)
+            for i,r in enumerate(self.showing):
+                cell = self.list.item(i,0)
+                title = r["track"].replace("_"," ").title().replace(" Gp"," GP")
+                cell.setData(Qt.UserRole,(title,clock(r["best"]),r["car"],timestamp(r["date"])))
+                cell.setToolTip(f"{r['track']} · {r['mode']} · {r['clean']}/{r['total']} Runden"+chr(10)+r["path"])
         else:
             self.list.setHorizontalHeaderLabels(["Auto","Datei","Ordner","Typ","Status"])
             rows = [(r["car"],Path(r["path"]).name,Path(r["path"]).parent.name,r["kind"],r["error"] or "OK") for r in self.showing]
-        fill(self.list,rows)
-        if k in ("IBT","CSV"):
-            for col,width in enumerate((119,111,105,73,55)):
-                self.list.setColumnWidth(col,width)
+            fill(self.list,rows)
         idx = next((i for i,r in enumerate(self.showing) if self.b and self.b["path"]==r["path"]),None)
         if idx is None:
             idx = next((i for i,r in enumerate(self.showing) if r["clean"]),0)
@@ -417,7 +447,7 @@ class GarageTab(QWidget):
             return
         m = item["meta"]
         self.title.setText(f"{m.get('CarScreenName',m['car'])}   /   {m['TrackDisplayName']}   {m['TrackConfigName']}")
-        self.desc.setText(f"{item['date']}   ·   {item['mode']}   ·   {m.get('DriverSetupName') or 'ohne Setup'}   ·   "
+        self.desc.setText(f"{timestamp(item['date'])}   ·   {item['mode']}   ·   {m.get('DriverSetupName') or 'ohne Setup'}   ·   "
                           f"{m.get('DriverSetupLoadTypeName','CSV')}   ·   {m['hz']} Hz {'(nominal)' if item['kind']=='CSV' and m['hz']<60 else ''}   ·   "
                           f"Build {m.get('BuildVersion') or '—'}")
         self.desc.setToolTip(item["path"])
@@ -472,9 +502,8 @@ class GarageTab(QWidget):
         if tab==0:
             laps = self.b["laps"]
             vals = pace(laps,self.skip.value())
-            self.lapinfo.setText((f"{vals['n']} gewertet   ·   Median {clock(vals['time'])}   ·   "
-                f"Streuung (MAD) {fmt(vals['mad'],3)} s\n" if vals else "Keine passenden vollständigen Runden.\n")+
-                "Überlappung = Bremse > 5 % und |Lenkwinkel| > 15°. Erste Runden zählen ab der ersten vollständigen Zieldurchfahrt. Die Auswahl oben steuert Kurven und Exits.")
+            self.overview.show_laps(laps,vals,self.skip.value())
+            self.lapinfo.setText("Überlappung bei Bremse > 5 % und Lenkwinkel > 15°. Klick auf einen Punkt im Verlauf wählt die Runde.")
             rows = []
             for n,l in enumerate(laps):
                 reason = l["reason"] or ("Ausgelassen" if n<self.skip.value() else "OK")
@@ -484,6 +513,16 @@ class GarageTab(QWidget):
                              fmt(l.get("full"),1),fmt(l.get("abs_s")),fmt(l.get("FuelLevel"),1),
                              fmt(l.get("TrackTempCrew"),1),reason])
             fill(self.laps,rows)
+            for column in range(self.laps.columnCount()-1):
+                self.laps.setColumnWidth(column,self.laps.columnWidth(column)+8)
+            for n,l in enumerate(laps):
+                if l["reason"]:
+                    self.laps.item(n,9).setForeground(QColor("#ffb480"))
+                elif l["time"]==vals.get("best") and n>=self.skip.value():
+                    self.laps.item(n,1).setForeground(QColor(LIME))
+                    self.laps.item(n,9).setText("Bestzeit")
+                for c in range(9):
+                    self.laps.item(n,c).setTextAlignment(Qt.AlignCenter)
             if self.current():
                 self.laps.selectRow(self.lap.currentData())
         elif tab==1:
@@ -491,9 +530,9 @@ class GarageTab(QWidget):
         elif tab==2:
             curves = []
             if comparable(self.a,self.b) and self.alap:
-                curves.append((f"A türkis · R{self.alap['lap']}","#48d9cb",self.a,self.alap))
+                curves.append((f"A türkis · R{self.alap['lap']}","#63dccc",self.a,self.alap))
             if self.current():
-                curves.append((f"B orange · R{self.current()['lap']}","#ff9f61",self.b,self.current()))
+                curves.append((f"B orange · R{self.current()['lap']}","#ffac75",self.b,self.current()))
             self.chart.update_laps(curves)
         elif tab==3:
             try:

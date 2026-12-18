@@ -1,36 +1,37 @@
 """TimingPanel — ahead / me / behind blocks with gap + catch info."""
 
+from html import escape
 from PySide6.QtWidgets import QFrame, QVBoxLayout, QLabel
 from PySide6.QtCore import Qt, Slot
 
 
 PANEL_QSS = """
 QFrame#TimingPanel {
-    border: 1px solid #1f3a5f;
+    border: 1px solid #2b3541;
     border-radius: 8px;
-    background: #0d1b2a;
+    background: #151b23;
 }
 QLabel#TimingTitle {
-    color: #7fb8e8;
+    color: #a7b6c8;
     font-weight: bold;
-    font-size: 17px;
+    font-size: 12px;
     letter-spacing: 1px;
     padding: 14px 16px 6px;
 }
 QLabel.entry {
     color: #ffffff;
-    font-size: 18px;
-    padding: 16px 18px;
-    background: #15273f;
-    border: 1px solid #1f3a5f;
+    font-size: 15px;
+    padding: 9px 14px;
+    background: #1a222d;
+    border: 1px solid #2b3541;
     border-radius: 6px;
-    margin: 8px 12px;
+    margin: 2px 12px;
     line-height: 170%;
 }
 QLabel.entry[player="true"] {
-    background: #183454;
-    border: 2px solid #3a7bd5;
-    font-size: 21px;
+    background: #21302a;
+    border: 2px solid #88ad53;
+    font-size: 16px;
 }
 """
 
@@ -63,19 +64,19 @@ def _fmt_catch(catch, is_ahead):
     if delta:
         if is_ahead:
             if gaining:
-                parts.append(f"<span style='color:#7cf38b'>+{abs(delta):.3f}s/Rnd schneller</span>")
+                parts.append(f"<span style='color:#c0f55b'>+{abs(delta):.3f}s/Rnd schneller</span>")
             else:
-                parts.append(f"<span style='color:#ff8080'>-{abs(delta):.3f}s/Rnd langsamer</span>")
+                parts.append(f"<span style='color:#ff816f'>-{abs(delta):.3f}s/Rnd langsamer</span>")
         else:
             if gaining:
-                parts.append(f"<span style='color:#ff8080'>kommt {abs(delta):.3f}s/Rnd näher</span>")
+                parts.append(f"<span style='color:#ff816f'>kommt {abs(delta):.3f}s/Rnd näher</span>")
             else:
-                parts.append(f"<span style='color:#7cf38b'>verliert {abs(delta):.3f}s/Rnd</span>")
+                parts.append(f"<span style='color:#c0f55b'>verliert {abs(delta):.3f}s/Rnd</span>")
     if laps is not None and laps > 0:
         if is_ahead:
-            parts.append(f"<b style='color:#7cf38b'>in ~{laps:.0f} Rnd eingeholt</b>")
+            parts.append(f"<b style='color:#c0f55b'>in ~{laps:.0f} Rnd eingeholt</b>")
         else:
-            parts.append(f"<b style='color:#ff8080'>holt mich in ~{laps:.0f} Rnd ein</b>")
+            parts.append(f"<b style='color:#ff816f'>holt mich in ~{laps:.0f} Rnd ein</b>")
     return "   ·   ".join(parts)
 
 
@@ -87,9 +88,9 @@ class TimingPanel(QFrame):
 
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 14)
-        v.setSpacing(6)
+        v.setSpacing(3)
 
-        title = QLabel("RUNDENZEITEN & GAPS")
+        title = QLabel("ABSTÄNDE UND RUNDENZEITEN")
         title.setObjectName("TimingTitle")
         v.addWidget(title)
 
@@ -117,14 +118,22 @@ class TimingPanel(QFrame):
         for lbl in (self.ahead_lbl, self.player_lbl, self.behind_lbl):
             lbl.style().polish(lbl)
 
+    def set_compact(self,compact):
+        self.setStyleSheet(PANEL_QSS + ("""
+            QLabel#TimingTitle {padding:6px 12px 0}
+            QLabel.entry {font-size:13px;padding:4px 10px;margin:0 6px}
+            QLabel.entry[player="true"] {font-size:14px}
+        """ if compact else ""))
+        self.layout().setContentsMargins(0,0,0,6 if compact else 14)
+
     def _render_entry(self, entry, catch, is_ahead):
         if entry is None:
-            return "<span style='color:#666'>—</span>"
+            return "Keine Zeit für das Fahrzeug vor dir" if is_ahead else "Keine Zeit für das Fahrzeug hinter dir"
         lines = [
-            f"<span style='color:#7fb8e8; font-weight:bold; letter-spacing:0.5px;'>"
+            f"<span style='color:#a7b6c8; font-weight:bold; letter-spacing:0.5px;'>"
             f"{entry.get('label', '')}</span>"
             f"   <span style='color:#c8c8c8'>(#{entry.get('car_number', '?')} "
-            f"{entry.get('driver_name', '?')})</span>",
+            f"{escape(str(entry.get('driver_name', '?')))})</span>",
             f"<b>Letzte</b> {_fmt_lap(entry.get('last_lap'))}"
             f"    <b>Beste</b> <span style='color:#8fd98f'>{_fmt_lap(entry.get('best_lap'))}</span>",
             f"<span style='color:#c8c8c8'>{_fmt_sectors(entry.get('sectors', []))}</span>",
@@ -138,10 +147,10 @@ class TimingPanel(QFrame):
     def update_snapshot(self, snapshot):
         t = snapshot.get('timing_data')
         if not t:
-            self.ahead_lbl.setText("<span style='color:#666'>—</span>")
+            self.ahead_lbl.setText("<span style='color:#95a6ba'>—</span>")
             self.player_lbl.setText("<span style='color:#888'>Keine Timing-Daten</span>")
-            self.behind_lbl.setText("<span style='color:#666'>—</span>")
+            self.behind_lbl.setText("<span style='color:#95a6ba'>—</span>")
             return
         self.ahead_lbl.setText(self._render_entry(t.get('ahead'), t.get('catch_ahead'), True))
-        self.player_lbl.setText(self._render_entry(t.get('player'), None, False))
+        self.player_lbl.setText(self._render_entry(t["player"], None, False) if t.get("player") else "Keine eigene Zeit")
         self.behind_lbl.setText(self._render_entry(t.get('behind'), t.get('catch_behind'), False))
