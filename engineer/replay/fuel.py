@@ -1,0 +1,149 @@
+"""Forecast the fuel left at the finish after every lap of a recorded race.
+
+    python -m engineer.replay.fuel <.ibt file>
+"""
+
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+
+from engineer.replay.race import NEEDED, clock, race
+from telemetry.recordings import read_ibt
+
+UNLIMITED = 32767  # irsdk: the session has no lap limit
+
+
+def forecast(points, remaining):
+    """The fuel left at the finish, judged at the last of `points`.
+
+    `points` are the start and the line crossings driven so far, `remaining`
+    the seconds left on the race clock at the last one. Fuel per lap and pace
+    are the means over the laps driven. The race ends at the first crossing
+    after the clock has run out, so at least one lap is still to go.
+
+    Without a driven lap, or once the tank has risen from one crossing to the
+    next, the forecast is unknown.
+    """
+    now, laps = points[-1], len(points) - 1
+    used = [before['fuel'] - after['fuel'] for before, after in zip(points, points[1:])]
+    result = {'lap': laps, 'index': now['index'], 'fuel': now['fuel'], 'remaining': remaining,
+              'used': used[-1] if used else None, 'per_lap': None, 'pace': None,
+              'laps_left': None, 'rest': None, 'rest_extra': None}
+    if used and min(used) > 0:
+        per_lap = (points[0]['fuel'] - now['fuel']) / laps
+        pace = (now['time'] - points[0]['time']) / laps
+        laps_left = max(1, math.ceil(remaining / pace))
+        result.update(per_lap=per_lap, pace=pace, laps_left=laps_left,
+                      rest=now['fuel'] - laps_left * per_lap,
+                      rest_extra=now['fuel'] - (laps_left + 1) * per_lap)
+    return result
+
+
+def replay(data, session, hz=60):
+    """The race and one forecast per line crossing before the finish.
+
+    Every forecast is made from the samples up to its crossing and from
+    nothing later. Only afterwards is it compared with the whole recording:
+    `lasted` says whether the fuel did last from there to the finish. It is
+    False if the tank read empty on the way, True if the car finished without
+    the tank ever rising, and None otherwise. The errors are forecast minus
+    the fuel really left at the finish, so a positive error was too hopeful.
+    """
+    whole = race(data, session, hz)
+    missing = [name for name in ('SessionTimeRemain', 'SessionLapsTotal') if name not in data]
+    if missing:
+        raise ValueError('Die Prognose ist nicht rechenbar, es fehlt ' + ', '.join(missing))
+    start, finish = whole['start'], whole['finish']
+    if start and data['SessionLapsTotal'][start['index']] < UNLIMITED:
+        raise ValueError('Rennen über eine feste Rundenzahl werden noch nicht ausgewertet')
+
+    rows = []
+    for point in ([start] if start else []) + whole['laps']:
+        upto = {name: np.asarray(data[name])[:point['index'] + 1] for name in NEEDED + ('SessionTimeRemain',)}
+        seen = race(upto, session, hz)
+        if seen['finish']:
+            break
+        rows.append(forecast([seen['start']] + seen['laps'], float(upto['SessionTimeRemain'][-1])))
+
+    fuel = np.asarray(data['FuelLevel'], dtype=float)
+    last = finish['index'] if finish else len(fuel) - 1
+    for row in rows:
+        span = fuel[row['index']:last + 1]
+        if (span <= 0).any():
+            lasted = False
+        elif finish and not (np.diff(span) > 0).any():
+            lasted = True
+        else:
+            lasted = None
+        known = lasted and row['rest'] is not None
+        row.update(lasted=lasted,
+                   laps_left_real=len(whole['laps']) - row['lap'] if finish else None,
+                   error=row['rest'] - finish['fuel'] if known else None,
+                   error_extra=row['rest_extra'] - finish['fuel'] if known else None)
+    return whole, rows
+
+
+def report(whole, rows):
+    def cell(value, width, digits=3, signed=False):
+        if value is None:
+            return f'{"-":>{width}}'
+        return f'{value:>{width}.{digits}f}' if not signed else f'{value:>+{width}.{digits}f}'
+
+    def enough(value):
+        return f'{"-" if value is None else "ja" if value > 0 else "nein":>8}'
+
+    finish = whole['finish']
+    judged = [row for row in rows if row['rest'] is not None and row['lasted'] is not None]
+    lines = [
+        'Zielrest tatsächlich: ' + (f"{finish['fuel']:.3f} l nach {len(whole['laps'])} Rennrunden"
+                                    if finish else 'unbekannt, keine Zieldurchfahrt'),
+        'Prognose an jeder Linienüberfahrt, nur aus den Daten bis dahin.',
+        'Fehler = Prognose minus tatsächlicher Zielrest, positiv = zu optimistisch.',
+        'Die Spalten real (Runden, die wirklich noch kamen) und Fehler stehen erst nach dem Rennen fest.',
+        '',
+        f"{'Runde':>5}{'Tank':>9}{'Ist':>8}{'Mittel':>8}{'Restzeit':>10}{'noch':>6}{'real':>6}"
+        f"{'Zielrest':>10}{'Fehler':>9}{'reicht':>8}{'+1 Runde':>10}{'Fehler':>9}{'reicht':>8}",
+    ]
+    for row in rows:
+        lines.append(
+            f"{row['lap']:>5}{row['fuel']:>9.3f}{cell(row['used'], 8)}{cell(row['per_lap'], 8)}"
+            f"{clock(max(row['remaining'], 0)):>10}"
+            f"{'-' if row['laps_left'] is None else row['laps_left']:>6}"
+            f"{'-' if row['laps_left_real'] is None else row['laps_left_real']:>6}"
+            f"{cell(row['rest'], 10)}{cell(row['error'], 9, signed=True)}{enough(row['rest'])}"
+            f"{cell(row['rest_extra'], 10)}{cell(row['error_extra'], 9, signed=True)}{enough(row['rest_extra'])}")
+    lines += [
+        '',
+        f'Prognosen: {len(rows)}, davon gegen den Ausgang beurteilbar: {len(judged)}',
+        f'„reicht“ fälschlich: {sum(row["rest"] > 0 and not row["lasted"] for row in judged)}'
+        + (' (zwangsläufig: von jeder beurteilten Prognose bis ins Ziel stieg der Tank nie und war nie leer)'
+           if judged and all(row['lasted'] for row in judged) else ''),
+        f'„reicht nicht“ fälschlich: {sum(row["rest"] <= 0 and row["lasted"] for row in judged)}',
+        'Rundenzahl daneben: '
+        + (str(sum(row['laps_left'] is not None and row['laps_left'] != row['laps_left_real'] for row in rows))
+           if finish else 'unbekannt'),
+    ]
+    return '\n'.join(lines)
+
+
+def main(argv):
+    if len(argv) != 1:
+        print(__doc__.strip().splitlines()[-1].strip())
+        return 2
+    try:
+        meta, data = read_ibt(Path(argv[0]))
+        if 'Race' not in meta['sessions']:
+            raise ValueError('Die Aufzeichnung enthält kein Rennen')
+        whole, rows = replay(data, meta['sessions'].index('Race'), meta['hz'])
+    except (OSError, ValueError) as e:
+        print(e)
+        return 1
+    print(f'Aufzeichnung: {Path(argv[0]).name}')
+    print(report(whole, rows))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
