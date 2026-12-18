@@ -1,6 +1,6 @@
 """Forecast the fuel left at the finish after every lap of a recorded race.
 
-    python -m engineer.replay.fuel <.ibt file>
+    python -m engineer.replay.fuel <.ibt file> [lap]
 """
 
 import math
@@ -85,6 +85,51 @@ def replay(data, session, hz=60):
     return whole, rows
 
 
+def settled(rows, key):
+    """The lap from which every forecast answers as the last one does.
+
+    The answer is whether the value under `key` is above zero. A forecast
+    without a value ends the run; None if the last forecast has none.
+    """
+    lap = None
+    for row in reversed(rows):
+        if row[key] is None or (row[key] > 0) != (rows[-1][key] > 0):
+            break
+        lap = row['lap']
+    return lap
+
+
+def one_lap_more(whole, rows):
+    """The fuel one lap more than the race had would have left.
+
+    Reckoned, not driven: the fuel at the finish less the thirstiest lap of
+    the race. None unless the fuel lasted from the start to the finish.
+    """
+    if not rows or not rows[0]['lasted']:
+        return None
+    chain = [whole['start']] + whole['laps']
+    return whole['finish']['fuel'] - max(before['fuel'] - after['fuel'] for before, after in zip(chain, chain[1:]))
+
+
+def decision(rows, lap):
+    """What the forecast after `lap` said, and how much room it left."""
+    row = next((row for row in rows if row['lap'] == lap and row['rest'] is not None), None)
+    if row is None:
+        raise ValueError(f'Zu Runde {lap} gibt es keine Prognose')
+
+    def line(label, rest, laps):
+        return (f"  {label} {rest:.3f} l, reicht {'ja' if rest > 0 else 'nein'}; "
+                f"Spielraum {rest / laps:+.3f} l je Runde ({rest / laps / row['per_lap']:+.1%})")
+
+    return [
+        f"Nach Runde {lap}: Tank {row['fuel']:.3f} l, Mittel {row['per_lap']:.3f} l, {row['laps_left']} Runden noch",
+        line('Zielrest', row['rest'], row['laps_left']),
+        line('mit einer Runde mehr', row['rest_extra'], row['laps_left'] + 1),
+        '  Spielraum: so viel darf der Verbrauch je Runde steigen, bis der Zielrest 0 ist.',
+        '  Keine Empfehlung: den Verbrauch ohne Sparen kennt die Prognose nicht.',
+    ]
+
+
 def report(whole, rows):
     def cell(value, width, digits=3, signed=False):
         if value is None:
@@ -124,12 +169,34 @@ def report(whole, rows):
         'Rundenzahl daneben: '
         + (str(sum(row['laps_left'] is not None and row['laps_left'] != row['laps_left_real'] for row in rows))
            if finish else 'unbekannt'),
+        '',
     ]
+    for label, key in (('reicht', 'rest'), ('reicht mit einer Runde mehr', 'rest_extra')):
+        lap = settled(rows, key)
+        lines.append(f'Aussage „{label}“: ' + ('keine' if lap is None else
+                     f"zuletzt {'ja' if rows[-1][key] > 0 else 'nein'}, unverändert seit Runde {lap}"))
+    more = one_lap_more(whole, rows)
+    if more is None:
+        lines.append('Eine Runde mehr: nicht beurteilbar')
+    else:
+        said = [row for row in rows if row['rest_extra'] is not None]
+        lines += [
+            f'Eine Runde mehr hätte {more:.3f} l gelassen '
+            '(gerechnet, nicht gefahren: Zielrest minus teuerste Rennrunde).',
+            'Aussage „reicht mit einer Runde mehr“ dagegen falsch: '
+            f"{sum((row['rest_extra'] > 0) != (more > 0) for row in said)} von {len(said)}",
+        ]
+    # As printed, to three places; of equal errors the earliest lap is named.
+    errors = [(round(row['error'], 3), row['lap']) for row in rows if row['error'] is not None]
+    if errors:
+        low, high = min(errors), max(errors, key=lambda error: (error[0], -error[1]))
+        lines.append('Ja oder nein misst nicht, wie gut der Zielrest getroffen war: sein Fehler lag zwischen '
+                     f'{low[0]:+.3f} l (Runde {low[1]}) und {high[0]:+.3f} l (Runde {high[1]}).')
     return '\n'.join(lines)
 
 
 def main(argv):
-    if len(argv) != 1:
+    if not argv or len(argv) > 2 or not all(arg.isdecimal() for arg in argv[1:]):
         print(__doc__.strip().splitlines()[-1].strip())
         return 2
     try:
@@ -137,11 +204,14 @@ def main(argv):
         if 'Race' not in meta['sessions']:
             raise ValueError('Die Aufzeichnung enthält kein Rennen')
         whole, rows = replay(data, meta['sessions'].index('Race'), meta['hz'])
+        asked = decision(rows, int(argv[1])) if argv[1:] else []
     except (OSError, ValueError) as e:
         print(e)
         return 1
     print(f'Aufzeichnung: {Path(argv[0]).name}')
     print(report(whole, rows))
+    if asked:
+        print('\n' + '\n'.join(asked))
     return 0
 
 

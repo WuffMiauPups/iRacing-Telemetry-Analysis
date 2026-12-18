@@ -28,7 +28,7 @@ import numpy as np
 import pytest
 
 from engineer.replay import fuel as module
-from engineer.replay.fuel import forecast, main, replay, report
+from engineer.replay.fuel import decision, forecast, main, one_lap_more, replay, report, settled
 
 HZ = 10
 SAMPLES = 1800
@@ -227,6 +227,118 @@ def test_wrong_number_of_laps_is_counted():
     assert 'Rundenzahl daneben: 4' in report(whole, rows)
 
 
+def test_lap_from_which_the_answer_stays():
+    def rows(*values):
+        return [{'lap': lap, 'x': value} for lap, value in enumerate(values)]
+
+    # No forecast at the start, then yes, no, yes, yes: settled since lap 3.
+    assert settled(rows(None, 1.0, -1.0, 2.0, 3.0), 'x') == 3
+    assert settled(rows(None, 1.0, 1.0, 1.0), 'x') == 1
+    assert settled(rows(None, -1.0, -2.0), 'x') == 1
+    # Changed at the very last forecast.
+    assert settled(rows(None, 1.0, 1.0, -0.5), 'x') == 3
+    # Exactly nothing left is not enough, like the lap before.
+    assert settled(rows(None, 1.0, -1.0, 0.0), 'x') == 2
+    # A forecast without a value ends the run, a missing last one leaves none.
+    assert settled(rows(None, 1.0, None, 1.0, 1.0), 'x') == 3
+    assert settled(rows(None, 1.0, None), 'x') is None
+    assert settled([], 'x') is None
+
+
+def test_answers_of_the_whole_race_and_one_lap_more():
+    # 30 l: every forecast leaves 13 to 14 l, 11 to 12 l with one lap more.
+    whole, rows = replay(recording(), session=0, hz=HZ)
+    assert (settled(rows, 'rest'), settled(rows, 'rest_extra')) == (1, 1)
+    # Really 13.5 l at the finish; the thirstiest lap, lap 6, burnt 2.5 l.
+    assert one_lap_more(whole, rows) == near(11)
+    printed = report(whole, rows)
+    assert 'Aussage „reicht“: zuletzt ja, unverändert seit Runde 1\n' in printed
+    assert 'Aussage „reicht mit einer Runde mehr“: zuletzt ja, unverändert seit Runde 1\n' in printed
+    assert 'Eine Runde mehr hätte 11.000 l gelassen (gerechnet, nicht gefahren: Zielrest minus teuerste Rennrunde).' in printed
+    assert 'Aussage „reicht mit einer Runde mehr“ dagegen falsch: 0 von 7' in printed
+    # The forecasts were 14 l five times (+0.5), then 13.333 (-0.167) and
+    # 13.429 (-0.071) against 13.5 l. Of the five equal errors lap 1 is named.
+    assert ('Ja oder nein misst nicht, wie gut der Zielrest getroffen war: sein Fehler lag zwischen '
+            '-0.167 l (Runde 6) und +0.500 l (Runde 1).') in printed
+    assert printed.endswith('(Runde 1).')
+
+    # 18.3 l: laps 1 to 5 leave tank - (laps to go + 1) * 2 = 0.3 l with one
+    # lap more. Lap 6: 5.8 - 3 * 12.5 / 6 = -0.45, lap 7: 3.8 - 2 * 14.5 / 7
+    # = -0.34. Really 1.8 l at the finish, 2.5 l short of one lap more: the
+    # five times "enough with one lap more" were wrong.
+    whole, rows = replay(recording(tank=18.3), session=0, hz=HZ)
+    assert [row['rest_extra'] > 0 for row in rows[1:]] == [True] * 5 + [False] * 2
+    assert (settled(rows, 'rest'), settled(rows, 'rest_extra')) == (1, 6)
+    assert one_lap_more(whole, rows) == near(1.8 - 2.5)
+    printed = report(whole, rows)
+    assert 'Aussage „reicht mit einer Runde mehr“: zuletzt nein, unverändert seit Runde 6\n' in printed
+    assert 'Eine Runde mehr hätte -0.700 l gelassen' in printed
+    assert 'Aussage „reicht mit einer Runde mehr“ dagegen falsch: 5 von 7' in printed
+
+
+def test_answer_that_turns_during_the_race():
+    # The race of test_not_enough_shown_wrongly...: lap 1 burns 4 l, the
+    # forecasts leave -11.8, -3.8, -1.13, 0.2, 1.0, 0.87, 1.34 l.
+    data = recording(tank=20.2)
+    data['FuelLevel'] = (data['FuelLevel'] - np.clip(np.arange(SAMPLES) - 50, 0, 200) / 100).astype('f4')
+    whole, rows = replay(data, session=0, hz=HZ)
+    assert [row['rest'] > 0 for row in rows[1:]] == [False] * 3 + [True] * 4
+    printed = report(whole, rows)
+    assert 'Aussage „reicht“: zuletzt ja, unverändert seit Runde 4\n' in printed
+    # Against 1.7 l at the finish: -13.5 l after lap 1, -0.357 l after lap 7.
+    assert 'sein Fehler lag zwischen -13.500 l (Runde 1) und -0.357 l (Runde 7).' in printed
+    assert printed.endswith('(Runde 7).')
+    # Lap 3 forecast 12.2 - 40 / 3 = -1.133 l and was 2.833 l too low.
+    assert (rows[3]['rest'], rows[3]['error']) == (near(12.2 - 40 / 3), near(12.2 - 40 / 3 - 1.7))
+    # Really 1.7 l at the finish, the thirstiest lap burnt 4 l.
+    assert one_lap_more(whole, rows) == near(1.7 - 4)
+
+
+def test_no_answer_without_a_forecast_or_a_clean_race():
+    # Simulated top-up of 10 l in lap 6: no forecast from then on.
+    data = recording()
+    data['FuelLevel'][1100:] += 10
+    printed = report(*replay(data, session=0, hz=HZ))
+    assert 'Aussage „reicht“: keine\n' in printed
+    assert 'Aussage „reicht mit einer Runde mehr“: keine\n' in printed
+    assert 'Eine Runde mehr: nicht beurteilbar' in printed
+    assert 'sein Fehler' not in printed  # no error is known after a top-up
+    # Simulated empty tank, no finish.
+    data = recording(crossings=CROSSINGS[:7])
+    data['FuelLevel'][1400:] = 0
+    whole, rows = replay(data, session=0, hz=HZ)
+    assert one_lap_more(whole, rows) is None
+    printed = report(whole, rows)
+    assert 'Aussage „reicht“: zuletzt ja, unverändert seit Runde 1\n' in printed
+    assert 'Eine Runde mehr: nicht beurteilbar' in printed
+    # A small top-up of 1 l: the fuel did not last from the start.
+    data = recording()
+    data['FuelLevel'][1100:] += 1
+    assert one_lap_more(*replay(data, session=0, hz=HZ)) is None
+
+
+def test_forecast_at_the_lap_of_a_decision():
+    rows = replay(recording(), session=0, hz=HZ)[1]
+    # Lap 6: 17.5 l, 12.5 / 6 = 2.083 l a lap, 2 laps to go, 13.333 l left.
+    # 13.333 / 2 = 6.667 l more per lap, 3.2 times the mean. With one lap
+    # more 11.25 l over 3 laps: 3.75 l, 1.8 times the mean.
+    assert decision(rows, 6)[:3] == [
+        'Nach Runde 6: Tank 17.500 l, Mittel 2.083 l, 2 Runden noch',
+        '  Zielrest 13.333 l, reicht ja; Spielraum +6.667 l je Runde (+320.0%)',
+        '  mit einer Runde mehr 11.250 l, reicht ja; Spielraum +3.750 l je Runde (+180.0%)',
+    ]
+    # 18.3 l, lap 6: 5.8 l, 1.633 l left over 2 laps, -0.45 l over 3 laps.
+    # 0.8167 / 2.0833 = 39.2 %, -0.15 / 2.0833 = -7.2 %.
+    rows = replay(recording(tank=18.3), session=0, hz=HZ)[1]
+    assert decision(rows, 6)[1:3] == [
+        '  Zielrest 1.633 l, reicht ja; Spielraum +0.817 l je Runde (+39.2%)',
+        '  mit einer Runde mehr -0.450 l, reicht nein; Spielraum -0.150 l je Runde (-7.2%)',
+    ]
+    for lap in (0, 8, 99):  # the start has no forecast, lap 8 is the finish
+        with pytest.raises(ValueError, match=f'Zu Runde {lap} gibt es keine Prognose'):
+            decision(rows, lap)
+
+
 def test_missing_clock_and_lap_races_are_refused():
     data = recording()
     del data['SessionTimeRemain']
@@ -267,3 +379,17 @@ def test_command_prints_the_table(monkeypatch, capsys):
     assert main(['race.ibt']) == 1
     assert 'kein Rennen' in capsys.readouterr().out
     assert main([]) == 2
+
+    monkeypatch.setattr(module, 'read_ibt', lambda path: (meta, recording()))
+    assert main(['race.ibt', '6']) == 0
+    printed = capsys.readouterr().out
+    assert 'Rundenzahl daneben: 0' in printed
+    assert '\n\nNach Runde 6: Tank 17.500 l, Mittel 2.083 l, 2 Runden noch\n  Zielrest 13.333 l, reicht ja;' in printed
+    assert 'Keine Empfehlung: den Verbrauch ohne Sparen kennt die Prognose nicht.' in printed
+    assert main(['race.ibt']) == 0
+    assert 'Nach Runde' not in capsys.readouterr().out
+    assert main(['race.ibt', '8']) == 1
+    assert capsys.readouterr().out == 'Zu Runde 8 gibt es keine Prognose\n'
+    assert main(['race.ibt', 'sechs']) == 2
+    assert main(['race.ibt', '²']) == 2
+    assert main(['race.ibt', '6', '7']) == 2
