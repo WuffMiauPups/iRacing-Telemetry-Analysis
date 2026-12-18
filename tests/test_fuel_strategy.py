@@ -10,7 +10,7 @@ import itertools
 import pytest
 
 from engineer.strategy import fuel as module
-from engineer.strategy.fuel import FIELDS, main, plan
+from engineer.strategy.fuel import FIELDS, main, plan, saving
 from tests.test_fuel_replay import HZ, recording
 
 
@@ -206,4 +206,116 @@ def test_command_prints_the_plan_after_every_lap(monkeypatch, capsys):
     monkeypatch.setattr(module, 'read_ibt', lambda path: ({'sessions': ['Practice'], 'hz': HZ}, recording()))
     assert main(['race.ibt']) == 1
     assert 'kein Rennen' in capsys.readouterr().out
-    assert main([]) == 2 and main(['race.ibt', '-1']) == 2 and main(['race.ibt', 'viel']) == 2 and main(['a', '1', '2']) == 2
+    assert main([]) == 2 and main(['race.ibt', '-1']) == 2 and main(['race.ibt', 'viel']) == 2 and main(['a', '1', '2', '3']) == 2
+
+
+def test_saving_for_one_stop_less():
+    # Simulated. 20 l, 3 l a lap, 12 laps, 30 l tank, 1.5 l reserve: one stop.
+    # None takes (20 - 1.5) / 12 = 1.5417 l a lap, 1.4583 l less, 48.6 %.
+    assert shown(saving(20, 3, 12, 30, 1.5, True)) == {
+        'saving': near(3 - 18.5 / 12), 'share': near(1 - 18.5 / 36), 'stops': 0, 'note': 'Sparpotenzial unbekannt'}
+    # 20 laps: two stops. One stop: 8 laps on 18.5 l take 2.3125 l a lap, the
+    # 12 laps after it on 28.5 l would allow 2.375 l. 7 and 13 laps allow less:
+    # 28.5 / 13 = 2.19 l. So 2.3125 l, 0.6875 l less, 22.9 %.
+    assert shown(saving(20, 3, 20, 30, 1.5, True, limit=0.25)) == {
+        'target': near(2.3125), 'saving': near(0.6875), 'share': near(0.6875 / 3), 'stops': 1}
+    assert shown(saving(20, 3, 20, 30, 1.5, True, limit=0.2)) == {
+        'saving': near(0.6875), 'share': near(0.6875 / 3), 'stops': 1, 'note': 'über dem Sparpotenzial'}
+    # 30 laps: three stops. Two stops: 6 + 12 + 12 laps, the tanks of 28.5 l
+    # set 2.375 l a lap; 8 + 11 + 11 would ask 2.3125 l of the first stint.
+    assert shown(saving(20, 3, 30, 30, 1.5, True, limit=0.5)) == {
+        'target': near(2.375), 'saving': near(0.625), 'share': near(0.625 / 3), 'stops': 2}
+    # Saving can take more than one stop off. 5 l, 2.5 l a lap, 4 laps, a 5 l
+    # tank, 1 l reserve: a lap on 4 l at a time, three stops. At 2 l a lap it
+    # is two laps at a time and one stop; two stops are not on offer.
+    assert plan(5, 2.5, 4, 5, 1, True)['stops'] == 3
+    assert shown(saving(5, 2.5, 4, 5, 1, True, limit=0.5)) == {
+        'target': near(2.0), 'saving': near(0.5), 'share': near(0.2), 'stops': 1}
+    # 21 l for 10 laps at 2 l with 2 l reserve: 1.9 l a lap, exactly 5 % less.
+    assert shown(saving(21, 2, 10, 40, 2, limit=0.05)) == {
+        'target': near(1.9), 'saving': near(0.1), 'share': near(0.05), 'stops': 0}
+    assert saving(21, 2, 10, 40, 2, limit=0.049)['target'] is None
+
+
+def test_saving_aims_at_no_stop_where_none_can_be_planned():
+    # Filling up forbidden or unclear, no tank size, no stop that keeps the reserve.
+    for capacity, refuel in ((30, False), (30, None), (None, True)):
+        assert shown(saving(20, 3, 12, capacity, 1.5, refuel, limit=0.5)) == {
+            'target': near(18.5 / 12), 'saving': near(3 - 18.5 / 12), 'share': near(1 - 18.5 / 36), 'stops': 0}
+    # 4 l with 2 l reserve do not last a 3 l lap to a stop: 5 laps on 2 l.
+    assert shown(saving(4, 3, 5, 30, 2, True, limit=0.9)) == {
+        'target': near(0.4), 'saving': near(2.6), 'share': near(2.6 / 3), 'stops': 0}
+
+
+def test_no_saving_where_it_does_not_help():
+    assert shown(saving(30, 2, 10, 40, 2, True, limit=0.5)) == {'note': 'reicht ohne Sparen'}
+    assert shown(saving(0, 2, 10, 40, 2, True, limit=0.5)) == {'note': 'Tank leer'}
+    assert shown(saving(None, 2, 10, 40, 2, True, limit=0.5)) == {'note': 'Daten fehlen'}
+    # 1.5 l in the tank and 2 l wanted at the finish: nothing to save with.
+    assert shown(saving(1.5, 2, 5, 40, 2, limit=0.5)) == {'note': 'Tank unter der Reserve'}
+    assert shown(saving(2, 2, 5, 40, 2, limit=0.5)) == {'note': 'Tank unter der Reserve'}
+
+
+def by_search(fuel, per_lap, laps, capacity, reserve, goal):
+    """Highest fuel per lap that gets by with `goal` stops at most.
+
+    Halves the span between nothing and the fuel per lap of now, and has
+    by_trying() count the stops at every step.
+    """
+    low, high = 0.0, per_lap
+    for _ in range(32):
+        middle = (low + high) / 2
+        tried = by_trying(fuel, middle, laps, capacity, reserve)
+        if tried is not None and tried[0] <= goal:
+            low = middle
+        else:
+            high = middle
+    return low
+
+
+def test_saving_against_a_search_over_every_set_of_stop_laps():
+    goals, fewer = {}, 0
+    for fuel, per_lap, capacity, reserve in itertools.product((3, 5, 6, 12.5), (2, 2.5), (5, 6, 7.5), (0, 1)):
+        for laps in range(2, 8):
+            now = plan(fuel, per_lap, laps, capacity, reserve, refuel=True)
+            result = saving(fuel, per_lap, laps, capacity, reserve, refuel=True, limit=1)
+            key = (fuel, per_lap, laps, capacity, reserve)
+            if now['state'] == 'reicht':
+                assert shown(result) == {'note': 'reicht ohne Sparen'}, key
+                continue
+            goal = now['stops'] - 1 if now['stops'] else 0
+            goals[goal] = goals.get(goal, 0) + 1
+            assert result['target'] == pytest.approx(by_search(fuel, per_lap, laps, capacity, reserve, goal), abs=1e-6), key
+            assert result['saving'] == near(per_lap - result['target']) and result['saving'] > 0, key
+            # At the target the plan has the stops named, the one aimed at or fewer.
+            there = plan(fuel, result['target'], laps, capacity, reserve, refuel=True)
+            assert there['stops'] == result['stops'] <= goal and (there['state'] == 'reicht') == (goal == 0), key
+            fewer += result['stops'] < goal
+    # The grid holds enough of every kind: no stop, one and two stops aimed at,
+    # and targets that take more than one stop off.
+    assert goals[0] >= 50 and goals[1] >= 50 and goals[2] >= 20 and fewer >= 5, (goals, fewer)
+
+
+def test_command_prints_what_one_lap_more_asks_to_save(monkeypatch, capsys):
+    # The made-up race of test_fuel_replay: 30 l, 2 l a lap, 2.5 l in lap 6.
+    meta = {'sessions': ['Race'], 'hz': HZ}
+    monkeypatch.setattr(module, 'read_ibt', lambda path: (meta, recording()))
+    assert main(['race.ibt', '13.2', '10']) == 0
+    printed = capsys.readouterr().out.split('\n')
+    assert printed[12] == '' and 'Sparpotenzial laut Angabe: 10.0 %.' in printed[13]
+    assert printed[14] == 'Wie viel sich sparen lässt, ist nicht gemessen; die Angabe kommt vom Aufruf.'
+    assert printed[15].split() == ['Runde', 'Mittel', 'Ersparnis', 'Anteil', 'Sparziel', 'Grund']
+    # Lap 1: 28 l, 8 laps with the one more: (28 - 13.2) / 8 = 1.85 l, 0.15 l less, 7.5 %.
+    assert printed[16].split() == ['1', '2.000', '0.150', '7.5%', '1.850']
+    # Lap 2: 26 l, 7 laps: 12.8 / 7 = 1.829 l, 0.171 l less, 8.6 %.
+    assert printed[17].split() == ['2', '2.000', '0.171', '8.6%', '1.829']
+    # Lap 6: 17.5 l, 12.5 / 6 = 2.083 l a lap, 3 laps: 4.3 / 3 = 1.433 l, 0.65 l less, 31.2 %.
+    assert printed[21].split() == ['6', '2.083', '0.650', '31.2%', '-', 'über', 'dem', 'Sparpotenzial']
+    assert len(printed) == 24 and printed[23] == ''
+
+    assert main(['race.ibt', '11.5', '10']) == 0
+    # 12 l left after one lap more are above a reserve of 11.5 l.
+    assert capsys.readouterr().out.split('\n')[16].split() == ['1', '2.000', '-', '-', '-', 'reicht', 'ohne', 'Sparen']
+    assert main(['race.ibt', '13.2']) == 0
+    assert 'Sparziel' not in capsys.readouterr().out
+    assert main(['race.ibt', '13.2', '101']) == 2 and main(['race.ibt', '13.2', '-1']) == 2 and main(['race.ibt', '13.2', 'x']) == 2

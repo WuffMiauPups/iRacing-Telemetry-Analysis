@@ -1,6 +1,6 @@
 """Fuel plan to the finish from the state at a line crossing.
 
-    python -m engineer.strategy.fuel <.ibt file> [reserve in litres]
+    python -m engineer.strategy.fuel <.ibt file> [reserve in litres] [saving in percent]
 """
 
 import math
@@ -56,6 +56,43 @@ def plan(fuel, per_lap, laps_left, capacity=None, reserve=0.0, refuel=None):
     return out
 
 
+def saving(fuel, per_lap, laps_left, capacity=None, reserve=0.0, refuel=None, limit=None):
+    """What would have to be saved per lap to get by with one stop less.
+
+    Aimed at is one stop less than plan() gives, and none where plan() gives
+    no stops. `saving` is the litres per lap and `share` the part of the fuel
+    per lap that has to go for that; `stops` is what is left to do then, which
+    can be fewer than aimed at. `limit` is the part the driver can save;
+    `target`, the fuel per lap to aim at, is only given where `limit` is known
+    and `share` is within it.
+    """
+    out = dict.fromkeys(('target', 'saving', 'share', 'stops', 'note'))
+    now = plan(fuel, per_lap, laps_left, capacity, reserve, refuel)
+    if now['state'] in (None, 'leer'):
+        out['note'] = now['note']
+    elif now['state'] == 'reicht':
+        out['note'] = 'reicht ohne Sparen'
+    elif fuel <= reserve:
+        out['note'] = 'Tank unter der Reserve'
+    else:
+        goal = now['stops'] - 1 if now['stops'] else 0
+        if goal:
+            # Every length of the first stint; the rest is shared out over full tanks.
+            best = max(min((fuel - reserve) / first, (capacity - reserve) / math.ceil((laps_left - first) / goal))
+                       for first in range(1, laps_left - goal + 1))
+        else:
+            best = (fuel - reserve) / laps_left
+        out.update(saving=per_lap - best, share=(per_lap - best) / per_lap,
+                   stops=plan(fuel, best, laps_left, capacity, reserve, refuel)['stops'] if goal else 0)
+        if limit is None:
+            out['note'] = 'Sparpotenzial unbekannt'
+        elif out['share'] > limit + EPS:
+            out['note'] = 'über dem Sparpotenzial'
+        else:
+            out['target'] = best
+    return out
+
+
 def table(rows, capacity, reserve):
     """The plan after every lap of a fuel replay, as is and with one lap more."""
     return [(row, plan(row['fuel'], row['per_lap'], row['laps_left'], capacity, reserve),
@@ -78,12 +115,28 @@ def report(entries):
     return '\n'.join(lines)
 
 
+def report_saving(rows, capacity, reserve, limit):
+    """What one lap more would ask the driver to save, after every lap."""
+    lines = [f"{'Runde':>5}{'Mittel':>8}{'Ersparnis':>11}{'Anteil':>8}{'Sparziel':>10}  Grund"]
+    for row in rows:
+        if row['laps_left'] is None:
+            continue
+        result = saving(row['fuel'], row['per_lap'], row['laps_left'] + 1, capacity, reserve, limit=limit)
+        lines.append(f"{row['lap']:>5}{row['per_lap']:>8.3f}"
+                     + (f"{'-':>11}{'-':>8}" if result['saving'] is None
+                        else f"{result['saving']:>11.3f}{result['share'] * 100:>7.1f}%")
+                     + (f"{'-':>10}" if result['target'] is None else f"{result['target']:>10.3f}")
+                     + (f"  {result['note']}" if result['note'] else ''))
+    return '\n'.join(lines)
+
+
 def main(argv):
     try:
         reserve = float(argv[1]) if argv[1:] else 0.0
+        limit = float(argv[2]) / 100 if argv[2:] else None
     except ValueError:
         reserve = -1.0
-    if not 1 <= len(argv) <= 2 or reserve < 0:
+    if not 1 <= len(argv) <= 3 or reserve < 0 or (argv[2:] and not 0 <= limit <= 1):
         print(__doc__.strip().splitlines()[-1].strip())
         return 2
     try:
@@ -101,6 +154,11 @@ def main(argv):
     print('Betankung: Reglement ungeklärt, deshalb keine Stopp-Angaben.')
     print('Zustand: reicht, wenn im Ziel mindestens die Reserve bleibt; Reserve, wenn weniger, aber nicht unter 0; sonst fehlt.')
     print(report(table(rows, capacity, reserve)))
+    if limit is not None:
+        print()
+        print(f'Nötige Ersparnis je Runde, falls eine Runde dazukommt und die Reserve bleiben soll. Sparpotenzial laut Angabe: {limit * 100:.1f} %.')
+        print('Wie viel sich sparen lässt, ist nicht gemessen; die Angabe kommt vom Aufruf.')
+        print(report_saving(rows, capacity, reserve, limit))
     return 0
 
 
