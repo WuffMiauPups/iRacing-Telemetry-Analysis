@@ -41,7 +41,8 @@ def metadata(raw):
     result["sessions"] = [s.strip(' " ') for s in re.findall(
         r"^ +SessionType: *([^\r\n]*)", header, re.M)]
     idx = info.get("DriverCarIdx", "").strip()
-    drivers = re.split(r"^ *- CarIdx: *", header, flags=re.M)
+    # Results in SessionInfo list cars the same way, so look in DriverInfo only.
+    drivers = re.split(r"^ *- CarIdx: *", header.partition("\nDriverInfo:")[2] or header, flags=re.M)
     for driver in drivers[1:]:
         if driver.partition("\n")[0].strip() == idx:
             for k in ("CarPath", "CarScreenName"):

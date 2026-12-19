@@ -60,6 +60,16 @@ def test_driver_signals():
     assert get("YawRate") is None
 
 
+def test_own_car_is_read_from_the_driver_list_not_from_a_result():
+    # A result of the session names the own car with the same "- CarIdx:" line and stands first.
+    text=(b"\n TrackID: 8\nSessionInfo:\n Sessions:\n - SessionNum: 0\n   ResultsFastestLap:\n"
+          b"   - CarIdx: 1\n     FastestLap: 3\nDriverInfo:\n DriverCarIdx: 1\n Drivers:\n"
+          b" - CarIdx: 0\n   CarPath: pace\n   CarScreenName: Pace Car\n"
+          b" - CarIdx: 1\n   CarPath: abc\n   CarScreenName: Abc GT\nCarSetup:\n")
+    m=metadata(text)
+    assert (m["CarPath"],m["CarScreenName"])==("abc","Abc GT")
+
+
 def test_metadata_no_roster():
     m=metadata(b"\n TrackID: 8\n DriverCarIdx: 1\n - CarIdx: 1\n   CarPath: abc\n   UserName: PRIVATE\nCarSetup:\n Rear:\n  Wing: 10\n  LastHotPressure: 200\n...\n")
     assert m["CarPath"]=="abc"
