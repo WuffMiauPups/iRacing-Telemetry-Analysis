@@ -59,12 +59,12 @@ def write_archive(session_dir, ticks, repeated=()):
     return ring.lost
 
 
-def write_ibt(path, ticks, repeated=(), rate=60, channels=CHANNELS):
+def write_ibt(path, ticks, repeated=(), rate=60, channels=CHANNELS,
+              info=b'---\nWeekendInfo:\n TrackName: testring\n'):
     """A disk recording laid out as the sim's SDK describes it: header,
     disk sub-header, variable table, session text, then one row per tick."""
     sim = FakeSim(channels)
     body = b''.join(row for _, row in rows(sim, ticks, repeated))
-    info = b'---\nWeekendInfo:\n TrackName: testring\n'
     table = 144
     text = table + 144 * len(channels)
     data = text + len(info)
