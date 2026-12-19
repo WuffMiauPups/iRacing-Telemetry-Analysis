@@ -370,3 +370,20 @@ def test_nothing_is_written_next_to_the_recordings(tmp_path, monkeypatch, capsys
         assert main(['--ibt', str(source), '--out', str(tmp_path / out)]) == 2
     assert [p.name for p in tmp_path.iterdir()] == ['a.ibt']
     assert 'nichts geschrieben' in capsys.readouterr().out
+
+
+def test_a_stop_in_the_first_lap_of_a_car_that_started_past_the_line():
+    # The car is .3 of the lap further on than in the table: the line comes during
+    # the parade, at 600 - 360 = 240, and the car stands .05 past it at green, 300.
+    data = recording(pit=((320, 500),), stand=((340, 460),), service=((350, 450),),
+                     fuel=((360, 440, .1),))
+    data['LapDistPct'] = (data['LapDistPct'] + .3) % 1
+    visit = only(data)
+    assert (visit['position'], visit['under_way'], verdict(visit)) == ('im Rennen', True, 'Rennstopp')
+    assert visit['fuelled'] == pytest.approx(8.0, abs=.002)     # 80 x 0.1 l
+    # Without the change to green in the recording the first crossing is the start, after the visit.
+    assert verdict(only(cut(data, 310, SAMPLES))) == 'Einfahrt vor der ersten gezählten Linienüberfahrt, Rennen lief schon'
+    # In the lane when the race goes green: the visit began before the start.
+    data = recording(pit=((290, 500),), stand=((340, 460),), service=((350, 450),))
+    data['LapDistPct'] = (data['LapDistPct'] + .3) % 1
+    assert verdict(only(data)) == 'Einfahrt vor dem Start'

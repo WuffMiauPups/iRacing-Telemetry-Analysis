@@ -201,3 +201,17 @@ def test_command_prints_the_comparison(monkeypatch, capsys):
     assert 'kein Rennen' in capsys.readouterr().out
     assert main([]) == 2
     assert main(['race.ibt', '6']) == 2
+
+
+def test_no_method_takes_a_shortened_first_lap_for_a_whole_one():
+    # Under way from sample 140 only: the car is past the line then, .45 into lap 1.
+    data = uneven()
+    data['SessionState'][:140] = 3
+    table = compare(data, session=0, hz=HZ)[1]
+    # Whole laps from lap 2 on: 2, 1, 2, 4, 2.5, 2 l. Two of them weigh 2 and 3.
+    assert [entry['lap'] for entry in table] == [2, 3, 4, 5, 6, 7]
+    mean = [2, 1.5, 5 / 3, 9 / 4, 11.5 / 5, 13.5 / 6]
+    assert column(table, 'Mittel', 'per_lap') == [near(v) for v in mean]
+    assert column(table, 'Pit-Window', 'per_lap') == [near(v) for v in mean]
+    assert column(table, 'Median', 'per_lap') == [near(v) for v in (2, 1.5, 2, 2, 2, 2)]
+    assert column(table, 'Gewichtet', 'per_lap') == [near(v) for v in (2, 7 / 5, 10 / 6, 17 / 6, 17.5 / 6, 2.5)]

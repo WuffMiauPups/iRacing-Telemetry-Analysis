@@ -6,6 +6,7 @@ from engineer.strategy.live import NO_DATA, LiveFuel, sample
 
 NO_RACE = 'kein Rennen'
 NO_LAP = 'Prognose ab der ersten Runde'
+NO_WHOLE_LAP = 'Prognose ab der ersten ganzen Runde'
 NOT_FALLING = 'keine Prognose: der Tank ist nicht in jeder Runde gesunken'
 FIELDS = ('note', 'lap', 'fuel', 'per_lap', 'laps_left', 'plan', 'extra', 'rule', 'stop_from', 'stop_to')
 
@@ -54,7 +55,8 @@ class Advisor:
             return out
         out.update(lap=row['lap'], fuel=row['fuel'])
         if row['laps_left'] is None:
-            out['note'] = NOT_FALLING if row['lap'] else NO_LAP
+            out['note'] = (NOT_FALLING if row['used'] is not None else
+                           NO_WHOLE_LAP if 'behind' in self.live.points[0] else NO_LAP)
             return out
         first = plan(row['fuel'], row['per_lap'], row['laps_left'], capacity, reserve, refuel)
         out.update(per_lap=row['per_lap'], laps_left=row['laps_left'], plan=first, rule=rule(refuel),

@@ -393,3 +393,60 @@ def test_command_prints_the_table(monkeypatch, capsys):
     assert main(['race.ibt', 'sechs']) == 2
     assert main(['race.ibt', '²']) == 2
     assert main(['race.ibt', '6', '7']) == 2
+
+
+def past_the_line(**changes):
+    """The race of the table, under way from sample 140 only: the car is then
+    90 / 200 * .999 = .4496 of a lap past the line, with 29.1 l."""
+    data = recording(**changes)
+    data['SessionState'][:140] = 3
+    return data
+
+
+def test_a_shortened_first_lap_counts_as_a_lap_but_not_for_the_means():
+    whole, rows = replay(past_the_line(), session=0, hz=HZ)
+    assert whole['start']['index'] == 140 and whole['start']['behind'] == near(.44955)
+    assert len(whole['laps']) == 8
+    assert [(row['lap'], row['index']) for row in rows] == list(enumerate([140] + CROSSINGS[1:-1]))
+    assert (rows[0]['fuel'], rows[0]['remaining']) == (near(29.1), near(146))
+    # Lap 1 is 110 samples and 1.1 l long: nothing to go by yet.
+    for row in rows[:2]:
+        assert [row[key] for key in ('used', 'per_lap', 'pace', 'laps_left', 'rest', 'rest_extra', 'error')] == [None] * 7
+    # Lap 2: one whole lap, 2 l and 20 s; 115 s on the clock, 6 to go. With lap 1
+    # it would be 1.55 l and 15.5 s: 8 to go.
+    two = rows[2]
+    assert (two['used'], two['per_lap'], two['pace'], two['laps_left']) == (near(2), near(2), near(20), 6)
+    assert (two['rest'], two['error']) == (near(14), near(.5))
+    # Lap 6: five whole laps, 10.5 l and 105 s; 30 s on the clock, 2 to go.
+    six = rows[6]
+    assert (six['used'], six['per_lap'], six['pace'], six['laps_left']) == (near(2.5), near(2.1), near(21), 2)
+    assert (six['rest'], six['rest_extra']) == (near(13.3), near(11.2))
+    assert [row['laps_left_real'] for row in rows] == [8, 7, 6, 5, 4, 3, 2, 1]
+    printed = report(whole, rows)
+    assert 'Runde 1 begann hinter der Linie; sie zählt als Runde, aber nicht zum Mittel.\n\nRunde ' in printed
+    assert 'davon gegen den Ausgang beurteilbar: 6' in printed
+    assert 'begann hinter der Linie' not in report(*replay(recording(), session=0, hz=HZ))
+
+
+def test_what_goes_into_the_tank_in_a_shortened_first_lap_spoils_no_later_forecast():
+    # Simulated: 9 l are added at sample 200, on the way to the line that ends lap 1.
+    data = past_the_line()
+    data['FuelLevel'][200:] += 9
+    rows = replay(data, session=0, hz=HZ)[1]
+    assert rows[1]['laps_left'] is None
+    assert (rows[2]['fuel'], rows[2]['per_lap'], rows[2]['rest']) == (near(35), near(2), near(23))
+
+
+def test_one_lap_more_is_a_whole_lap():
+    # Simulated: lap 1, 1.1 l so far, burns 3 l more. The thirstiest whole lap is still lap 6.
+    data = past_the_line()
+    data['FuelLevel'][200:] -= 3
+    whole, rows = replay(data, session=0, hz=HZ)
+    assert one_lap_more(whole, rows) == near(13.5 - 3 - 2.5)
+    # A race of one shortened lap has no whole one.
+    data = past_the_line()
+    data['SessionFlags'][240:] = 1
+    whole, rows = replay(data, session=0, hz=HZ)
+    assert whole['finish']['index'] == 250 and len(rows) == 1 and rows[0]['lasted'] is True
+    assert one_lap_more(whole, rows) is None
+    assert 'Eine Runde mehr: nicht beurteilbar' in report(whole, rows)

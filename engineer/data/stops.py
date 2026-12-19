@@ -135,8 +135,8 @@ def verdict(visit):
     if visit['exit'] != 'herausgefahren':
         return 'nicht herausgefahren: ' + visit['exit']
     if visit['position'] == 'vor dem Start':
-        # The start is the first crossing counted in the running race. A car
-        # that starts beyond the line first crosses it a whole lap later.
+        # Under way without a start yet: the car had not reached the line since
+        # green, or the recording does not show the change to green.
         return ('Einfahrt vor der ersten gezählten Linienüberfahrt, Rennen lief schon'
                 if visit['under_way'] else 'Einfahrt vor dem Start')
     if visit['position'] != 'im Rennen':

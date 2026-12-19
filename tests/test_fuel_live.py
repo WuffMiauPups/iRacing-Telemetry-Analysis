@@ -13,7 +13,7 @@ from engineer.strategy.live import (FINISHED, FIXED, LIMIT, NO_DATA, STALE, WAIT
                                     LiveFuel, sample)
 from telemetry.tick_source import BufferRing
 from tests.fake_sim import FakeSim
-from tests.test_fuel_replay import CROSSINGS, FORECAST, HZ, recording
+from tests.test_fuel_replay import CROSSINGS, FORECAST, HZ, past_the_line, recording
 
 LAYOUT = {'SessionTick': ('i', 1), 'SessionNum': ('i', 1), 'SessionState': ('i', 1),
           'SessionFlags': ('I', 1), 'LapDistPct': ('f', 1), 'FuelLevel': ('f', 1),
@@ -78,13 +78,40 @@ def variants():
     data = recording(crossings=CROSSINGS + [1760])
     data['SessionFlags'][1720:] = 0
     yield 'a line after the finish without the flag', data
+    yield 'green well past the line', past_the_line()
+    data = past_the_line()
+    data['FuelLevel'][200:] += 9
+    yield 'filled up in a shortened first lap', data
+    for name, begin, stop in (('the last tick before green lost', 139, 140), ('ticks around green lost', 120, 145),
+                              ('green lost with the rest of the lap', 120, 230)):
+        data = past_the_line()
+        keep = np.ones(len(data['SessionTick']), dtype=bool)
+        keep[begin:stop] = False
+        yield name, {key: values[keep] for key, values in data.items()}
+    data = past_the_line()
+    data['LapDistPct'][:200] = -1
+    yield 'green with no position', data
+    data = past_the_line()
+    data['SessionState'][:140] = 5
+    yield 'under way after the chequered state', data
+    data = past_the_line()
+    data['SessionNum'][:140] = 1
+    yield 'the session begins under green', data
+    data = recording()
+    data['SessionState'][300:320] = 3
+    yield 'green a second time', data
+    data = recording()
+    data['SessionState'][:50] = 3
+    yield 'green on the line', data
 
 
 @pytest.mark.parametrize('name, data', variants(), ids=[name for name, _ in variants()])
 def test_live_gives_the_forecasts_of_the_replay_at_every_line(name, data):
     _, rows = replay(data, session=0, hz=HZ)
-    _, seen = live(data)
+    engine, seen = live(data)
     assert [row['index'] for row in seen] == [row['index'] for row in rows]
+    start = replay(data, session=0, hz=HZ)[0]['start']
+    assert engine.points[:1] == ([start] if start else [])
     # The same in every field known at the line, to the last bit.
     assert seen == [{key: row[key] for key in FORECAST} for row in rows]
     for capacity, reserve in ((30.0, 0.0), (30.0, 13.2), (None, 1.5)):
@@ -95,7 +122,17 @@ def test_live_gives_the_forecasts_of_the_replay_at_every_line(name, data):
 def test_the_variants_are_not_all_alike():
     lines = {name: [row['index'] for row in live(data)[1]] for name, data in variants()}
     assert lines['the race'] == CROSSINGS[:-1]
-    assert lines['not under way at the first line'] == CROSSINGS[1:-1]
+    # Green at 60, ten samples past the line: that is the start.
+    assert lines['not under way at the first line'] == [60] + CROSSINGS[1:-1]
+    assert lines['green well past the line'] == [140] + CROSSINGS[1:-1]
+    assert lines['the last tick before green lost'] == [139] + [line - 1 for line in CROSSINGS[1:-1]]
+    # First seen under green at sample 145, .4745 into the lap.
+    assert lines['ticks around green lost'] == [120] + [line - 25 for line in CROSSINGS[1:-1]]
+    # First seen under green at sample 230, .8991 into the lap: the start is the line at 250.
+    assert lines['green lost with the rest of the lap'] == [line - 110 for line in CROSSINGS[1:-1]]
+    for name in ('green with no position', 'under way after the chequered state', 'the session begins under green'):
+        assert lines[name] == CROSSINGS[1:-1], name
+    assert lines['green a second time'] == lines['green on the line'] == CROSSINGS[:-1]
     assert lines['another session'] == []
     assert lines['the session begins on a line'] == CROSSINGS[2:-1]
     assert lines['the session ends on a line'] == CROSSINGS[:6]
@@ -167,6 +204,23 @@ def test_a_driver_off_the_track_is_no_sample():
     assert engine.latest(500.0) == (None, STALE)
 
 
+@pytest.mark.parametrize('out_from, index, time, fuel, behind', [
+    # In the car until sample 100, back at 145, green at 140 in between: the race starts there for this
+    # side, 95 / 200 * .999 of a lap past the line, with 30 - .95 = 29.05 l. It is the 101st sample taken.
+    (100, 100, 14.5, 29.05, 95 / 200 * .999),
+    # Never in the car before 145: green is not seen, the start is the line at 250, 105 samples and 10.5 s on.
+    (0, 105, 10.5, 28.0, None)])
+def test_back_in_the_car_after_green(out_from, index, time, fuel, behind):
+    engine = LiveFuel(0, HZ)
+    for n, tick in ticks(past_the_line()):
+        if n > 300:
+            break
+        engine.feed({**sample(tick), 'IsOnTrack': not out_from <= n < 145}, at=n / HZ)
+    start = engine.points[0]
+    assert (start['index'], start['time'], start['fuel']) == (index, time, pytest.approx(fuel, abs=1e-4))
+    assert start.get('behind') == (None if behind is None else pytest.approx(behind))
+
+
 def test_a_race_over_a_number_of_laps_gets_a_note_not_an_error():
     data = recording()
     data['SessionLapsTotal'][:] = 20
@@ -190,3 +244,19 @@ def test_a_tick_without_a_needed_channel_is_no_sample():
         if n > 300:
             break
     assert engine.count == 0 and engine.latest(30.0) == (None, NO_DATA)
+
+
+def test_a_shortened_first_lap_is_known_as_one_from_green_on():
+    engine, rows = live(past_the_line())
+    assert engine.points[0]['behind'] == pytest.approx(90 / 200 * .999)
+    assert [row['laps_left'] for row in rows] == [None, None, 6, 5, 4, 3, 2, 1]
+    # Lap 6: 10.5 l over the five whole laps, 17.5 - 2 * 2.1 = 13.3 l at the finish.
+    assert (rows[6]['per_lap'], rows[6]['rest']) == pytest.approx((2.1, 13.3), abs=1e-4)
+    assert 'behind' not in live(recording())[0].points[0]
+
+
+def test_a_race_over_a_number_of_laps_is_known_at_a_start_past_the_line():
+    data = past_the_line()
+    data['SessionLapsTotal'][:] = 20
+    engine, rows = live(data)
+    assert rows == [] and engine.points == [] and engine.latest(179.9) == (None, FIXED)

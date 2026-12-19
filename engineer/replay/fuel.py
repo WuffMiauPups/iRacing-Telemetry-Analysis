@@ -15,25 +15,31 @@ from telemetry.recordings import read_ibt
 UNLIMITED = 32767  # irsdk: the session has no lap limit
 
 
+def whole_laps(points):
+    """The points from which every lap is a whole one: all of them, or all but
+    a start past the line."""
+    return points[1:] if 'behind' in points[0] else points
+
+
 def forecast(points, remaining):
     """The fuel left at the finish, judged at the last of `points`.
 
     `points` are the start and the line crossings driven so far, `remaining`
     the seconds left on the race clock at the last one. Fuel per lap and pace
-    are the means over the laps driven. The race ends at the first crossing
+    are the means over the whole laps driven. The race ends at the first crossing
     after the clock has run out, so at least one lap is still to go.
 
-    Without a driven lap, or once the tank has risen from one crossing to the
-    next, the forecast is unknown.
+    Without a whole lap, or once the tank has risen from one end of such a lap
+    to the other, the forecast is unknown.
     """
-    now, laps = points[-1], len(points) - 1
-    used = [before['fuel'] - after['fuel'] for before, after in zip(points, points[1:])]
-    result = {'lap': laps, 'index': now['index'], 'fuel': now['fuel'], 'remaining': remaining,
+    now, driven = points[-1], whole_laps(points)
+    used = [before['fuel'] - after['fuel'] for before, after in zip(driven, driven[1:])]
+    result = {'lap': len(points) - 1, 'index': now['index'], 'fuel': now['fuel'], 'remaining': remaining,
               'used': used[-1] if used else None, 'per_lap': None, 'pace': None,
               'laps_left': None, 'rest': None, 'rest_extra': None}
     if used and min(used) > 0:
-        per_lap = (points[0]['fuel'] - now['fuel']) / laps
-        pace = (now['time'] - points[0]['time']) / laps
+        per_lap = (driven[0]['fuel'] - now['fuel']) / len(used)
+        pace = (now['time'] - driven[0]['time']) / len(used)
         laps_left = max(1, math.ceil(remaining / pace))
         result.update(per_lap=per_lap, pace=pace, laps_left=laps_left,
                       rest=now['fuel'] - laps_left * per_lap,
@@ -102,12 +108,15 @@ def settled(rows, key):
 def one_lap_more(whole, rows):
     """The fuel one lap more than the race had would have left.
 
-    Reckoned, not driven: the fuel at the finish less the thirstiest lap of
-    the race. None unless the fuel lasted from the start to the finish.
+    Reckoned, not driven: the fuel at the finish less the thirstiest whole lap
+    of the race. None without one, and unless the fuel lasted from the start to
+    the finish.
     """
     if not rows or not rows[0]['lasted']:
         return None
-    chain = [whole['start']] + whole['laps']
+    chain = whole_laps([whole['start']] + whole['laps'])
+    if len(chain) < 2:
+        return None
     return whole['finish']['fuel'] - max(before['fuel'] - after['fuel'] for before, after in zip(chain, chain[1:]))
 
 
@@ -151,6 +160,8 @@ def report(whole, rows):
         f"{'Runde':>5}{'Tank':>9}{'Ist':>8}{'Mittel':>8}{'Restzeit':>10}{'noch':>6}{'real':>6}"
         f"{'Zielrest':>10}{'Fehler':>9}{'reicht':>8}{'+1 Runde':>10}{'Fehler':>9}{'reicht':>8}",
     ]
+    if whole['start'] and 'behind' in whole['start']:
+        lines.insert(4, 'Runde 1 begann hinter der Linie; sie zählt als Runde, aber nicht zum Mittel.')
     for row in rows:
         lines.append(
             f"{row['lap']:>5}{row['fuel']:>9.3f}{cell(row['used'], 8)}{cell(row['per_lap'], 8)}"

@@ -7,7 +7,7 @@ recording, and makes its forecast with the function the replay uses.
 
 import config
 from engineer.replay.fuel import UNLIMITED, forecast
-from engineer.replay.race import CHECKERED, NEEDED, RACING
+from engineer.replay.race import CHECKERED, NEEDED, RACING, green_past_line
 
 CHANNELS = NEEDED + ('SessionTimeRemain', 'SessionLapsTotal', 'IsOnTrack')
 LIMIT = config.TICK_STAGNATION_S  # seconds without a tick after which the app takes the sim for gone
@@ -33,7 +33,7 @@ class LiveFuel:
         self.session, self.hz = session, hz
         self.count = 0       # samples taken
         self.first = None    # tick of the first of them
-        self.before = None   # whether the sample before was in the session, and where on the lap
+        self.before = None   # whether the sample before was in the session, where on the lap, and its state
         self.points = []     # the start and the crossings since
         self.row = None
         self.note = WAITING
@@ -51,13 +51,15 @@ class LiveFuel:
         index, self.count, self.seen = self.count, self.count + 1, at
         if self.first is None:
             self.first = values['SessionTick']
-        inside, position = values['SessionNum'] == self.session, values['LapDistPct']
-        before, self.before = self.before, (inside, position)
-        crossed = before is not None and inside and before[0] and before[1] > .9 and position < .1
-        if not crossed or self.note in (FINISHED, FIXED):
+        inside, position, state = values['SessionNum'] == self.session, values['LapDistPct'], values['SessionState']
+        before, self.before = self.before, (inside, position, state)
+        both = before is not None and inside and before[0]
+        crossed = both and before[1] > .9 and position < .1
+        beyond = both and not crossed and not self.points and green_past_line(before[2], state, position)
+        if not (crossed or beyond) or self.note in (FINISHED, FIXED):
             return None
         if not self.points:
-            if values['SessionState'] != RACING:
+            if state != RACING:
                 return None
             if values['SessionLapsTotal'] < UNLIMITED:
                 self.note = FIXED
@@ -67,6 +69,8 @@ class LiveFuel:
             return None
         self.points.append({'index': index, 'time': float(values['SessionTick'] - self.first) / self.hz,
                             'fuel': float(values['FuelLevel'])})
+        if beyond:
+            self.points[0]['behind'] = float(position)
         self.row, self.note = forecast(self.points, float(values['SessionTimeRemain'])), None
         return self.row
 

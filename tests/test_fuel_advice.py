@@ -12,7 +12,7 @@ import pytest
 import config
 from engineer.replay.fuel import replay
 from engineer.strategy import live as live_module
-from engineer.strategy.advice import FIELDS, NO_LAP, NO_RACE, NOT_FALLING, Advisor
+from engineer.strategy.advice import FIELDS, NO_LAP, NO_RACE, NO_WHOLE_LAP, NOT_FALLING, Advisor
 from engineer.strategy.fuel import plan
 from engineer.strategy.live import FINISHED, LIMIT, NO_DATA, STALE, WAITING
 from gui.worker import TelemetryWorker
@@ -23,7 +23,7 @@ from telemetry.tick_source import BufferRing
 from telemetry.track_map import TrackMapper
 from tests.fake_sim import CHANNELS, FakeSim, drive
 from tests.test_fuel_live import LAYOUT, ticks
-from tests.test_fuel_replay import CROSSINGS, HZ, recording
+from tests.test_fuel_replay import CROSSINGS, HZ, past_the_line, recording
 from tests.test_recording import Connection
 
 SETTINGS = ((30.0, 0.0, None), (30.0, 13.2, True), (30.0, 16.0, True), (None, 1.5, True), (30.0, 16.0, False))
@@ -268,3 +268,20 @@ def test_the_advice_says_why_it_names_no_stops():
         assert rules == [None, 'Betankung verboten', 'Reglement ungeklärt']
     # Without a plan there is nothing to say about stops.
     assert advisor.advice(120.0, 30.0, 16.0, None)['rule'] is None
+
+
+def test_a_shortened_first_lap_is_not_taken_for_a_tank_that_rose():
+    # Green at 140 past the line with 29.1 l; lap 1 ends at 250 with 28 l and is no whole lap.
+    assert NO_WHOLE_LAP == 'Prognose ab der ersten ganzen Runde'
+    assert shown(fed(past_the_line(), upto=200).advice(20.0)) == {
+        'note': NO_WHOLE_LAP, 'lap': 0, 'fuel': pytest.approx(29.1, abs=1e-4)}
+    assert shown(fed(past_the_line(), upto=300).advice(30.0)) == {
+        'note': NO_WHOLE_LAP, 'lap': 1, 'fuel': pytest.approx(28.0, abs=1e-4)}
+    # Lap 2: 26 l, 2 l a lap, 6 to go.
+    advice = fed(past_the_line(), upto=500).advice(50.0, 30.0, 0.0, True)
+    assert (advice['note'], advice['lap'], advice['laps_left']) == (None, 2, 6)
+    assert advice['plan']['rest'] == pytest.approx(14.0, abs=1e-4)
+    # Filled up in lap 4: from then on it is the tank.
+    data = past_the_line()
+    data['FuelLevel'][700:] += 9
+    assert fed(data, upto=900).advice(90.0)['note'] == NOT_FALLING

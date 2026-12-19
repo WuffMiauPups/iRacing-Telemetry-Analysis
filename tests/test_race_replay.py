@@ -9,7 +9,7 @@ follow from that table, not from the code.
             30   crosses the line in practice (session state "racing")
             40   drives into the pit lane in practice, out again at 50
             60   race session begins, cars parade
-            80   crosses the line during the parade
+            70   crosses the line during the parade
             90   race is under way
            100   crosses the line: the start
            220   lap 1
@@ -31,14 +31,14 @@ from engineer.replay import race as module
 from engineer.replay.race import clock, main, race, report
 
 SAMPLES = 600
-CROSSINGS = [30, 80, 100, 220, 340, 460, 560]
+CROSSINGS = [30, 70, 100, 220, 340, 460, 560]
 OTHER_FLAG = 0x10000000
 
 
-def recording(samples=SAMPLES, state_change=400):
+def recording(samples=SAMPLES, state_change=400, parade=70):
     i = np.arange(SAMPLES)
     position = np.zeros(SAMPLES)
-    edges = [0, *CROSSINGS, SAMPLES]
+    edges = [0, 30, parade, *CROSSINGS[2:], SAMPLES]
     for a, b in zip(edges, edges[1:]):
         position[a:b] = (i[a:b] - a) / (b - a) * .999
     state = np.select([i < 60, i < 90, i < state_change, i < 520], [4, 3, 4, 5], 6)
@@ -151,3 +151,134 @@ def test_command_prints_the_points_and_the_laps(monkeypatch, capsys):
     assert 'kein Rennen' in capsys.readouterr().out
     assert main([]) == 2
     assert report(race(recording(), session=5)).count('unbekannt') == 7
+
+
+def grid(position, step=.001, green=50, samples=1300):
+    """A race alone, green at sample 50. The car stands at `position` and drives
+    off with green, a thousandth of the lap per sample; 0.01 l per sample."""
+    i = np.arange(samples)
+    return {
+        'SessionTick': 7000 + i,
+        'SessionNum': np.zeros(samples, dtype=int),
+        'SessionState': np.where(i < green, 3, 4),
+        'SessionFlags': np.zeros(samples, dtype='u4'),
+        'LapDistPct': (position + np.clip(i - green, 0, None) * step) % 1,
+        'FuelLevel': 40 - np.clip(i - green, 0, None) / 100,
+        'OnPitRoad': np.zeros(samples, dtype=bool),
+    }
+
+
+def test_a_car_before_the_line_starts_at_the_line():
+    # From .9705 the line is 29.5 samples away: crossed at 50 + 30 = 80, and again at 1080.
+    result = race(grid(.9705), session=0)
+    assert result['start']['index'] == 80 and 'behind' not in result['start']
+    assert [lap['index'] for lap in result['laps']] == [1080]
+
+
+def test_a_car_past_the_line_starts_with_green_on_a_shortened_lap():
+    # From .0205 the line is 979.5 samples away: crossed at 50 + 980 = 1030.
+    result = race(grid(.0205), session=0)
+    assert at(result['start']) == (50, 50 / 60, 40.0)
+    assert result['start']['behind'] == pytest.approx(.0205)
+    assert [lap['index'] for lap in result['laps']] == [1030]
+    # The start is known at green, not only once the lap is driven.
+    known = race({name: values[:51] for name, values in grid(.0205).items()}, session=0)
+    assert known['start'] == result['start']
+    assert race({name: values[:50] for name, values in grid(.0205).items()}, session=0)['start'] is None
+
+
+@pytest.mark.parametrize('position, start', [(0.0, 50), (.4995, 50), (.5, 550), (.7, 350)])
+def test_past_the_line_is_the_first_half_of_the_lap(position, start):
+    # From .5 and .7 the line is 500 and 300 samples away. The half of a thousandth
+    # keeps the crossing clear of rounding.
+    data = grid(position)
+    data['LapDistPct'][51:] += .0005
+    assert race(data, session=0)['start']['index'] == start
+
+
+def test_a_position_that_is_not_known_is_not_past_the_line():
+    data = grid(.0205)
+    data['LapDistPct'][:60] = -1
+    assert race(data, session=0)['start']['index'] == 1030
+
+
+def test_green_before_the_recording_leaves_the_first_crossing():
+    # The first sample is already under green: nobody saw where the car stood then.
+    data = {name: values[50:] for name, values in grid(.0205).items()}
+    result = race(data, session=0)
+    assert result['start']['index'] == 980 and 'behind' not in result['start']
+    # A change from another session to a race under way is no change to green either.
+    data = grid(.0205)
+    data['SessionNum'][:50] = 1
+    assert race(data, session=0)['start']['index'] == 1030
+    # Nor is one in another session, or one back from the chequered state.
+    data = grid(.0205)
+    data['SessionNum'][:] = 1
+    assert race(data, session=0)['start'] is None
+    data = grid(.0205)
+    data['SessionState'][:50] = 5
+    assert race(data, session=0)['start']['index'] == 1030
+
+
+def test_ticks_lost_around_green():
+    def without(data, begin, stop):
+        keep = np.ones(len(data['SessionTick']), dtype=bool)
+        keep[begin:stop] = False
+        return {name: values[keep] for name, values in data.items()}
+
+    # The last tick before green is gone: the one before it is under parade too.
+    result = race(without(grid(.0205), 49, 50), session=0)
+    assert (result['start']['index'], result['start']['time']) == (49, pytest.approx(50 / 60))
+    # The first twenty under green are gone too: the start is the first one there is,
+    # 20 samples late and 20 thousandths further on.
+    result = race(without(grid(.0205), 49, 70), session=0)
+    assert (result['start']['index'], result['start']['time']) == (49, pytest.approx(70 / 60))
+    assert result['start']['behind'] == pytest.approx(.0405)
+    # Gone together with the line at 80: from .9705 before to .0105 after is a crossing.
+    result = race(without(grid(.9705), 49, 90), session=0)
+    assert (result['start']['index'], result['start']['time']) == (49, pytest.approx(90 / 60))
+    assert 'behind' not in result['start']
+
+
+@pytest.mark.parametrize('position, start', [(.0205, 50), (.9705, 80)])
+def test_a_start_from_the_pit_lane(position, start):
+    # The lane lies on both sides of the line; what counts is where the car stands at green.
+    data = grid(position)
+    data['OnPitRoad'][:200] = True
+    result = race(data, session=0)
+    assert result['start']['index'] == start
+    assert ('behind' in result['start']) == (position < .5)
+
+
+def test_green_on_the_very_sample_of_a_crossing_starts_a_whole_lap():
+    data = grid(.9995, green=50)
+    data['LapDistPct'][50:] = np.arange(1250) * .001 % 1
+    result = race(data, session=0)
+    assert result['start']['index'] == 50 and 'behind' not in result['start']
+
+
+def test_the_second_green_is_no_start():
+    data = recording()
+    data['SessionState'][110:120] = 3
+    result = race(data, session=1)
+    assert result['start']['index'] == 100 and 'behind' not in result['start']
+
+
+def test_the_cars_of_the_table_just_short_of_half_a_lap_at_green():
+    # With the line of the parade at 80 the car is at 10 / 20 * .999 = .4995 at
+    # green, sample 90: past the line, so the crossing at 100 ends a shortened lap.
+    result = race(recording(parade=80), session=1)
+    assert result['start']['index'] == 90 and result['start']['behind'] == pytest.approx(.4995)
+    assert [lap['index'] for lap in result['laps']] == [100, 220, 340, 460]
+
+
+def test_the_report_names_a_shortened_first_lap():
+    printed = report(race(grid(.0205), session=0))
+    # Green at 50 / 60 = 0.83 s; the line at 1030 / 60 = 17.17 s, 16.33 s and 9.8 l later.
+    assert 'Start bei Grün, schon hinter der Linie' + ' ' * 8 + '  00:00,83    40.000 l' in printed
+    assert 'Runde 1 ist keine ganze Runde: 2.05% lagen beim Start schon hinter dem Auto.\n' in printed
+    assert '    1   00:17,17       16.33    30.200      9.800' in printed
+    assert 'Erste Startlinienüberfahrt' not in printed
+    printed = report(race(grid(.9705), session=0))
+    assert 'Erste Startlinienüberfahrt im laufenden Rennen' + '  00:01,33' in printed
+    assert 'keine ganze Runde' not in printed

@@ -16,6 +16,12 @@ NEEDED = ('SessionTick', 'SessionNum', 'SessionState', 'SessionFlags',
           'LapDistPct', 'FuelLevel', 'OnPitRoad')
 
 
+def green_past_line(before, state, position):
+    """Whether the race goes green, from one sample to the next, with the car
+    already past the line. Takes single values and arrays."""
+    return (before < RACING) & (state == RACING) & (position >= 0) & (position < .5)
+
+
 def race(data, session, hz=60):
     """Start, line crossings and finish of the race held in one session.
 
@@ -23,10 +29,15 @@ def race(data, session, hz=60):
     the first sample of the recording and the fuel in litres. Time counts
     ticks, because the session clock repeats and skips values.
 
-    The start is the first crossing while the race is under way. The finish
-    is the driver's first crossing with the chequered flag shown. It is None
-    while that has not happened, so neither the change of the session state,
-    nor the last lap counted, nor the end of the recording stands in for it.
+    The start is the first crossing while the race is under way, or the first
+    sample under green if the car is past the line then. The first lap is
+    shorter than the others in that case, and the start says so by `behind`,
+    the share of the lap that lay behind the car. Where the change to green is
+    not in the recording, the start is the crossing.
+
+    The finish is the driver's first crossing with the chequered flag shown. It
+    is None while that has not happened, so neither the change of the session
+    state, nor the last lap counted, nor the end of the recording stands in for it.
     """
     missing = [name for name in NEEDED if name not in data]
     if missing:
@@ -35,7 +46,7 @@ def race(data, session, hz=60):
     fuel = np.asarray(data['FuelLevel'], dtype=float)
     position = np.asarray(data['LapDistPct'], dtype=float)
     inside = np.asarray(data['SessionNum']) == session
-    racing = np.asarray(data['SessionState']) == RACING
+    state = np.asarray(data['SessionState'])
     flagged = (np.asarray(data['SessionFlags']).astype(np.int64) & CHECKERED) != 0
     pit = np.asarray(data['OnPitRoad']).astype(bool)
 
@@ -43,14 +54,18 @@ def race(data, session, hz=60):
         return {'index': int(index), 'time': float(tick[index] - tick[0]) / hz,
                 'fuel': float(fuel[index])}
 
-    crossings = np.flatnonzero(inside[1:] & inside[:-1]
-                               & (position[:-1] > .9) & (position[1:] < .1)) + 1
+    both = inside[1:] & inside[:-1]
+    crossed = both & (position[:-1] > .9) & (position[1:] < .1)
+    beyond = both & ~crossed & green_past_line(state[:-1], state[1:], position[1:])
     result = {'begin': point(0), 'start': None, 'laps': [], 'finish': None,
               'pit_entry': None, 'end': point(len(tick) - 1)}
-    started = crossings[racing[crossings]]
+    started = np.flatnonzero(beyond | crossed & (state[1:] == RACING)) + 1
     if not len(started):
         return result
     result['start'] = point(started[0])
+    if beyond[started[0] - 1]:
+        result['start']['behind'] = float(position[started[0]])
+    crossings = np.flatnonzero(crossed) + 1
     later = crossings[crossings > started[0]]
     finished = later[flagged[later]]
     if len(finished):
@@ -76,10 +91,12 @@ def report(result):
         return f'{label:<46}{clock(point["time"]):>10}{point["fuel"]:>10.3f} l'
 
     finish, laps = result['finish'], result['laps']
+    behind = (result['start'] or {}).get('behind')
     lines = [
         f"{'Messpunkt':<46}{'Zeit':>10}{'Tank':>12}",
         row('Aufzeichnungsbeginn', result['begin']),
-        row('Erste Startlinienüberfahrt im laufenden Rennen', result['start']),
+        row('Erste Startlinienüberfahrt im laufenden Rennen' if behind is None
+            else 'Start bei Grün, schon hinter der Linie', result['start']),
         row('Eigene Zieldurchfahrt unter Zielflagge', finish),
         row('Einfahrt in die Boxengasse nach dem Ziel', result['pit_entry']),
         row('Aufzeichnungsende', result['end']),
@@ -87,6 +104,8 @@ def report(result):
         f"Rennrunden: {len(laps) if finish else 'unbekannt'}"
         + ('' if finish else f' (bisher {len(laps)} Überfahrten nach dem Start)'),
     ]
+    if behind is not None:
+        lines.append(f'Runde 1 ist keine ganze Runde: {behind:.2%} lagen beim Start schon hinter dem Auto.')
     if laps:
         lines += ['', f"{'Runde':>5}{'Linie':>11}{'Rundenzeit':>12}{'Tank':>10}{'Verbrauch':>11}"]
         before = result['start']
