@@ -75,6 +75,7 @@ class BufferRing:
         self._key = None
         self._layout = None
         self.lost = 0
+        self.gaps = []  # one entry per loss, at the first tick seen again
 
     def _current_layout(self, header):
         _, _, _, info_update, _, _, count, offset, _, row_size, _, _ = header
@@ -119,6 +120,16 @@ class BufferRing:
                 continue
             ticks.append(Tick(number, now - (newest - number) / config.SAMPLE_HZ,
                               layout, data))
+        last = self._last
+        for tick in ticks:
+            if tick.number - last > 1:
+                self.gaps.append({
+                    'tick': tick.number, 'lost': tick.number - last - 1, 'time': tick.time,
+                    'session_tick': layout.value(tick.data, 'SessionTick')
+                    if 'SessionTick' in layout else None,
+                    'session': layout.value(tick.data, 'SessionNum')
+                    if 'SessionNum' in layout else None})
+            last = tick.number
         if ticks:
             self.lost += ticks[-1].number - self._last - len(ticks)
             self._last = ticks[-1].number
@@ -133,12 +144,18 @@ class TickReader(threading.Thread):
         self._stop_event = threading.Event()
         self._queue = deque(maxlen=config.SAMPLE_HZ * config.TICK_QUEUE_S)
         self._lost_before = 0
+        self._gaps_before = []
         self._ring = None
 
     @property
     def lost(self):
         """Ticks the sim published but this reader never saw."""
         return self._lost_before + (self._ring.lost if self._ring else 0)
+
+    @property
+    def gaps(self):
+        """Where the lost ticks were, earlier connections first."""
+        return self._gaps_before + (self._ring.gaps if self._ring else [])
 
     def drain(self):
         ticks = []
@@ -179,4 +196,5 @@ class TickReader(threading.Thread):
 
     def _drop_ring(self):
         self._lost_before = self.lost
+        self._gaps_before = self.gaps
         self._ring = None

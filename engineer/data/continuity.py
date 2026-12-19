@@ -7,6 +7,7 @@ alone would report gaps that are none.
     python -m engineer.data.continuity <session folder or .ibt file>
 """
 
+import json
 import sys
 from pathlib import Path
 
@@ -81,6 +82,19 @@ def report(result):
     ])
 
 
+def held(folder):
+    """What the live reader itself noted as lost, from tick_losses.json."""
+    path = Path(folder) / 'tick_losses.json'
+    if not path.exists():
+        return 'Vom Leser nicht festgehalten (Aufzeichnung ohne tick_losses.json)'
+    try:
+        losses = json.loads(path.read_text(encoding='utf-8'))
+        return (f"Vom Leser festgehalten: {int(losses['lost'])} verlorene Ticks "
+                f"in {len(losses['gaps'])} Lücken")
+    except (OSError, ValueError, KeyError, TypeError):
+        return 'Vom Leser festgehalten: nicht lesbar (tick_losses.json)'
+
+
 def main(argv):
     if len(argv) != 1:
         print(__doc__.strip().splitlines()[-1].strip())
@@ -92,6 +106,8 @@ def main(argv):
         return 1
     print(f'Aufzeichnung: {Path(argv[0]).name}')
     print(report(result))
+    if Path(argv[0]).suffix.lower() != '.ibt':
+        print(held(argv[0]))
     return 0
 
 

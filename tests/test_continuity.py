@@ -137,6 +137,17 @@ def test_gap_and_repeated_timestamp_are_reported_exactly(monkeypatch, capsys):
     assert 'doppelte Zeitstempel bei: 29' in printed
 
 
+def test_a_disk_recording_gets_no_line_about_the_reader(capsys):
+    with tempfile.TemporaryDirectory(prefix='irtelemetry_') as folder:
+        path = Path(folder) / 'excerpt.ibt'
+        write_ibt(path, COMPLETE)
+        (Path(folder) / 'tick_losses.json').write_text('{}', encoding='utf-8')
+        assert main([str(path)]) == 0
+    printed = capsys.readouterr().out
+    assert 'Resets bei: –' in printed.splitlines()[-1]
+    assert 'Vom Leser' not in printed
+
+
 def test_session_change_is_no_gap_and_a_reset_is_named():
     data = {
         # Steps: 1, 1, 0, 1, -5, 1, then 96 into the next session, 1.

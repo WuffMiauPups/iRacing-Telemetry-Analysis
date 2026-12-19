@@ -293,6 +293,8 @@ class TelemetryWorker(QObject):
             'track_pb': self._track_pb,
             'track_name': self._track_name,
             'fuel_plan': self._fuel_plan(),
+            'lost_ticks': self.conn.reader.lost
+            if getattr(self.conn, 'reader', None) is not None else 0,
             'car_status': {
                 'rpm': self.conn.get('RPM') if self.conn else None,
                 'oil_temp': self.conn.get('OilTemp') if self.conn else None,

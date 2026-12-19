@@ -125,6 +125,9 @@ class Shell(QWidget):
 
     def update_status(self,snapshot):
         value = ("Auf Strecke" if snapshot.get("on_track") else "Verbunden") if snapshot.get("connected") else "Warte auf iRacing"
+        lost = snapshot.get("lost_ticks")
+        if snapshot.get("connected") and lost:
+            value += f" · {lost} Tick{'' if lost == 1 else 's'} verloren"
         if self.status.text() != "●   "+value:
             self.status.setText("●   "+value)
             self.status.setStyleSheet("color:"+ (LIME if snapshot.get("connected") else MUTED))
