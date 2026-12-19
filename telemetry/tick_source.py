@@ -4,6 +4,7 @@ The sim keeps its last few ticks in a small ring of buffers. A thread polls
 that ring far faster than the sim writes and copies every new buffer as a
 whole. Each tick is therefore consistent in itself, and slow consumers
 (YAML parsing, GUI snapshots) only lengthen the queue instead of losing data.
+Ticks that fall out of the full queue are counted like the ones never seen.
 """
 
 import struct
@@ -28,6 +29,17 @@ Tick = namedtuple('Tick', 'number time layout data')
 
 def _text(raw):
     return raw.split(b'\0')[0].decode('cp1252', 'replace')
+
+
+def _gap(tick, lost):
+    """What is kept of a loss: the first tick seen again, and how many before it."""
+    layout = tick.layout
+    return {
+        'tick': tick.number, 'lost': lost, 'time': tick.time,
+        'session_tick': layout.value(tick.data, 'SessionTick')
+        if 'SessionTick' in layout else None,
+        'session': layout.value(tick.data, 'SessionNum')
+        if 'SessionNum' in layout else None}
 
 
 class Layout:
@@ -75,7 +87,7 @@ class BufferRing:
         self._key = None
         self._layout = None
         self.lost = 0
-        self.gaps = []  # one entry per loss, at the first tick seen again
+        self.gaps = []  # one entry per loss, until TickReader takes them over
 
     def _current_layout(self, header):
         _, _, _, info_update, _, _, count, offset, _, row_size, _, _ = header
@@ -123,12 +135,7 @@ class BufferRing:
         last = self._last
         for tick in ticks:
             if tick.number - last > 1:
-                self.gaps.append({
-                    'tick': tick.number, 'lost': tick.number - last - 1, 'time': tick.time,
-                    'session_tick': layout.value(tick.data, 'SessionTick')
-                    if 'SessionTick' in layout else None,
-                    'session': layout.value(tick.data, 'SessionNum')
-                    if 'SessionNum' in layout else None})
+                self.gaps.append(_gap(tick, tick.number - last - 1))
             last = tick.number
         if ticks:
             self.lost += ticks[-1].number - self._last - len(ticks)
@@ -143,25 +150,55 @@ class TickReader(threading.Thread):
         super().__init__(name='TickReader', daemon=True)
         self._stop_event = threading.Event()
         self._queue = deque(maxlen=config.SAMPLE_HZ * config.TICK_QUEUE_S)
-        self._lost_before = 0
-        self._gaps_before = []
+        self._pushed_out = 0  # fell out of the full queue since the last drain
+        self._gaps = []       # in the order of the ticks
         self._ring = None
+        # Held for the fields above, never while the shared memory is read:
+        # parsing a new layout takes over a millisecond, adding a batch about one
+        # microsecond.
+        self._lock = threading.Lock()
 
     @property
     def lost(self):
-        """Ticks the sim published but this reader never saw."""
-        return self._lost_before + (self._ring.lost if self._ring else 0)
+        """Ticks the sim published that drain() can no longer return."""
+        with self._lock:
+            return sum(gap['lost'] for gap in self._all_gaps()) + self._pushed_out
 
     @property
     def gaps(self):
-        """Where the lost ticks were, earlier connections first."""
-        return self._gaps_before + (self._ring.gaps if self._ring else [])
+        """Where the lost ticks were, earlier connections first. Ticks that fell
+        out of the queue get their entry, with 'queue', at the next drain()."""
+        with self._lock:
+            return self._all_gaps()
+
+    def _all_gaps(self):
+        return self._gaps + (self._ring.gaps if self._ring else [])
 
     def drain(self):
-        ticks = []
-        while self._queue:
-            ticks.append(self._queue.popleft())
+        with self._lock:
+            ticks = list(self._queue)
+            self._queue.clear()
+            if self._pushed_out:
+                # Behind every loss up to the first tick left, before the later
+                # ones. The number alone may repeat, the sim restarts its counter.
+                later = {(tick.number, tick.time) for tick in ticks[1:]}
+                at = len(self._gaps)
+                while at and (self._gaps[at - 1]['tick'], self._gaps[at - 1]['time']) in later:
+                    at -= 1
+                self._gaps.insert(at, {**_gap(ticks[0], self._pushed_out), 'queue': True})
+                self._pushed_out = 0
         return ticks
+
+    def _add(self, ticks):
+        with self._lock:
+            self._take_gaps()
+            self._pushed_out += max(0, len(self._queue) + len(ticks) - self._queue.maxlen)
+            self._queue.extend(ticks)
+
+    def _take_gaps(self):
+        if self._ring:
+            self._gaps += self._ring.gaps
+            self._ring.gaps = []
 
     def stop(self):
         self._stop_event.set()
@@ -184,7 +221,7 @@ class TickReader(threading.Thread):
                             continue
                         self._ring = BufferRing(ir._shared_mem)
                 if self._ring is not None:
-                    self._queue.extend(self._ring.read_new())
+                    self._add(self._ring.read_new())
             except Exception as e:
                 print(f'[tick_source] {type(e).__name__}: {e}')
                 self._drop_ring()
@@ -195,6 +232,6 @@ class TickReader(threading.Thread):
         ir.shutdown()
 
     def _drop_ring(self):
-        self._lost_before = self.lost
-        self._gaps_before = self.gaps
-        self._ring = None
+        with self._lock:
+            self._take_gaps()
+            self._ring = None
