@@ -21,6 +21,11 @@ PATHS = {
 }
 
 
+def dec(value, spec):
+    """A number for the screen with the decimal comma; only the display, never a stored value."""
+    return format(value, spec).replace(".", ",")
+
+
 def icon(key, color=MUTED):
     body = ('<path fill="'+LIME+'" d="M1 19 9 5h5L6 19zM9 19l8-14h6l-8 14z"/>'
             if key=="logo" else

@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QFrame, QLabel, QHBoxLayout, QVBoxLayout
 from PySide6.QtCore import Slot
 
 import config
+from gui.style import dec
 
 
 QSS = """
@@ -62,9 +63,9 @@ def _format_delta(d):
     if d is None:
         return ("--.--", "none")
     if abs(d) < 0.001:
-        return ("0.000", "none")
+        return ("0,000", "none")
     sign = "neg" if d < 0 else "pos"
-    return (f"{d:+.3f}", sign)
+    return (dec(d, "+.3f"), sign)
 
 
 class QualifyingPanel(QFrame):
@@ -151,7 +152,7 @@ class QualifyingPanel(QFrame):
 
         sectors = q.get('sectors_last') or []
         if sectors:
-            parts = [f"S{i+1} {s:.2f}s" for i, s in enumerate(sectors)]
+            parts = [f"S{i+1} {dec(s, '.2f')}s" for i, s in enumerate(sectors)]
             self.sector_lbl.setText("    ".join(parts))
         else:
             self.sector_lbl.setText("S1 --.-    S2 --.-    S3 --.-")

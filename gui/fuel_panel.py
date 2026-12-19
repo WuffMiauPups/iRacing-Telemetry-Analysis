@@ -4,8 +4,10 @@ It shows what the worker puts into the snapshot as 'fuel_plan' and holds the
 two settings the plan needs: the reserve and whether refuelling is allowed.
 """
 
-from PySide6.QtCore import QSettings, Signal
+from PySide6.QtCore import QLocale, QSettings, Signal
 from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLabel
+
+from gui.style import dec
 
 QSS = """
 QFrame#FuelPanel {border:1px solid #2b3541;background:#151b23;border-radius:8px}
@@ -31,7 +33,7 @@ def texts(advice):
     out['note'] = 'Strategie nicht verfügbar' if advice is None else advice['note'] or ''
     if advice is None or advice['lap'] is None:
         return out
-    out['lap'] = (f"Runde {advice['lap']} · {advice['fuel']:.1f} l", 'none')
+    out['lap'] = (f"Runde {advice['lap']} · {dec(advice['fuel'], '.1f')} l", 'none')
     first, extra = advice['plan'], advice['extra']
     if first is None:
         return out
@@ -39,9 +41,9 @@ def texts(advice):
     if first['state'] is None:
         return out
     if first['range'] is not None:
-        out['range'] = (f"{first['range']:.1f} R", 'none')
-        out['rest'] = (f"{first['rest']:.1f} l · {first['state']}", LEVELS[first['state']])
-        out['extra'] = (f"{extra['rest']:.1f} l · {extra['state']}", LEVELS[extra['state']])
+        out['range'] = (f"{dec(first['range'], '.1f')} R", 'none')
+        out['rest'] = (f"{dec(first['rest'], '.1f')} l · {first['state']}", LEVELS[first['state']])
+        out['extra'] = (f"{dec(extra['rest'], '.1f')} l · {extra['state']}", LEVELS[extra['state']])
     else:
         out['rest'] = (first['state'], LEVELS[first['state']])
     if advice['rule']:  # no word on stops, not even 'none', where filling up is not known to be allowed
@@ -51,8 +53,19 @@ def texts(advice):
     elif first['stops']:
         laps = (f"Runde {advice['stop_from']}" if advice['stop_from'] == advice['stop_to']
                 else f"Runde {advice['stop_from']}–{advice['stop_to']}")
-        out['stop'] = (f"{first['stops']} · {laps} · +{first['add']:.1f} l", 'warn')
+        out['stop'] = (f"{first['stops']} · {laps} · +{dec(first['add'], '.1f')} l", 'warn')
     return out
+
+
+class ReserveBox(QDoubleSpinBox):
+    """Shows a decimal comma whatever the system language; a typed point counts as the comma."""
+
+    def __init__(self):
+        super().__init__()
+        self.setLocale(QLocale(QLocale.German))
+
+    def validate(self, text, pos):
+        return super().validate(text.replace('.', ','), pos)
 
 
 class FuelPanel(QFrame):
@@ -89,7 +102,7 @@ class FuelPanel(QFrame):
         self.note.setWordWrap(True)
         row = QHBoxLayout()
         row.addWidget(self.note, 1)
-        self.reserve = QDoubleSpinBox()
+        self.reserve = ReserveBox()
         self.reserve.setRange(0, 99)
         self.reserve.setSingleStep(.5)
         self.reserve.setDecimals(1)

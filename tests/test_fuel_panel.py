@@ -37,25 +37,25 @@ def test_the_panel_shows_the_plan_of_the_strategy(app, store):
     # range, 14 l at the finish and 12 l with a lap more; the reserve is 13.2 l.
     advisor = fed(recording(), upto=1100)
     panel.update_snapshot({'fuel_plan': advisor.advice(110.0, 30.0, 13.2, True)})
-    assert labels(panel) == {'lap': ('Runde 5 · 20.0 l', 'none'), 'range': ('10.0 R', 'none'),
-                             'rest': ('14.0 l · reicht', 'ok'), 'extra': ('12.0 l · Reserve', 'warn'),
+    assert labels(panel) == {'lap': ('Runde 5 · 20,0 l', 'none'), 'range': ('10,0 R', 'none'),
+                             'rest': ('14,0 l · reicht', 'ok'), 'extra': ('12,0 l · Reserve', 'warn'),
                              'stop': ('keiner', 'ok'), 'note': ''}
     # The same without the right to fill up: nothing on stops, not even 'none', and why.
     for refuel, why in ((None, 'Reglement ungeklärt'), (False, 'Betankung verboten')):
         panel.update_snapshot({'fuel_plan': advisor.advice(110.0, 30.0, 13.2, refuel)})
-        assert labels(panel) == {'lap': ('Runde 5 · 20.0 l', 'none'), 'range': ('10.0 R', 'none'),
-                                 'rest': ('14.0 l · reicht', 'ok'), 'extra': ('12.0 l · Reserve', 'warn'),
+        assert labels(panel) == {'lap': ('Runde 5 · 20,0 l', 'none'), 'range': ('10,0 R', 'none'),
+                                 'rest': ('14,0 l · reicht', 'ok'), 'extra': ('12,0 l · Reserve', 'warn'),
                                  'stop': ('—', 'none'), 'note': why}
     # 16 l reserve: 2 l are missing. Not known whether filling up is allowed: no stop, and why.
     panel.update_snapshot({'fuel_plan': advisor.advice(110.0, 30.0, 16.0, None)})
-    assert labels(panel) == {'lap': ('Runde 5 · 20.0 l', 'none'), 'range': ('10.0 R', 'none'),
-                             'rest': ('14.0 l · Reserve', 'warn'), 'extra': ('12.0 l · Reserve', 'warn'),
+    assert labels(panel) == {'lap': ('Runde 5 · 20,0 l', 'none'), 'range': ('10,0 R', 'none'),
+                             'rest': ('14,0 l · Reserve', 'warn'), 'extra': ('12,0 l · Reserve', 'warn'),
                              'stop': ('—', 'none'), 'note': 'Reglement ungeklärt'}
     panel.update_snapshot({'fuel_plan': advisor.advice(110.0, 30.0, 16.0, False)})
     assert labels(panel)['stop'] == ('—', 'none') and labels(panel)['note'] == 'Betankung verboten'
     # Allowed: 4 l can be used, 2 laps; one stop at the end of lap 6 or 7, 2 l to fill up.
     panel.update_snapshot({'fuel_plan': advisor.advice(110.0, 30.0, 16.0, True)})
-    assert labels(panel)['stop'] == ('1 · Runde 6–7 · +2.0 l', 'warn') and labels(panel)['note'] == ''
+    assert labels(panel)['stop'] == ('1 · Runde 6–7 · +2,0 l', 'warn') and labels(panel)['note'] == ''
     # 18.5 l reserve: 1.5 l to use is no lap, no stop keeps the reserve.
     panel.update_snapshot({'fuel_plan': advisor.advice(110.0, 30.0, 18.5, True)})
     assert labels(panel)['stop'] == ('—', 'none') and labels(panel)['note'] == 'kein Stopp hält die Reserve'
@@ -66,12 +66,12 @@ def test_the_panel_shows_why_there_is_no_plan(app, store):
     panel = FuelPanel(store=store())
     advisor = fed(recording(), upto=1100)
     panel.update_snapshot({'fuel_plan': advisor.advice(110.0, 30.0, 0.0, True)})
-    assert labels(panel)['rest'] == ('14.0 l · reicht', 'ok')
+    assert labels(panel)['rest'] == ('14,0 l · reicht', 'ok')
     # Old data wipe the plan that was shown.
     panel.update_snapshot({'fuel_plan': advisor.advice(120.0, 30.0, 0.0, True)})
     assert labels(panel) == EMPTY | {'note': 'Daten veraltet'}
     panel.update_snapshot({'fuel_plan': fed(recording(), upto=60).advice(6.0)})
-    assert labels(panel) == EMPTY | {'lap': ('Runde 0 · 30.0 l', 'none'), 'note': 'Prognose ab der ersten Runde'}
+    assert labels(panel) == EMPTY | {'lap': ('Runde 0 · 30,0 l', 'none'), 'note': 'Prognose ab der ersten Runde'}
     panel.update_snapshot({'fuel_plan': fed(recording(), lambda number: 'Practice').advice(179.9)})
     assert labels(panel) == EMPTY | {'note': 'kein Rennen'}
     panel.update_snapshot({'fuel_plan': fed(recording(tank=13.0), upto=1600).advice(160.0, 30.0, 0.0, True)})
@@ -125,7 +125,7 @@ def test_the_live_tab_shows_the_panel(app, store, monkeypatch):
     view = gui.live_tab.LiveTab()
     advice = fed(recording(), upto=1100).advice(110.0, 30.0, 13.2, None)
     view.on_snapshot(dict(connected=True, on_track=False, fuel_plan=advice))
-    assert view.fuel_panel.values['rest'].text() == '14.0 l · reicht'
+    assert view.fuel_panel.values['rest'].text() == '14,0 l · reicht'
     view.close()
 
 
@@ -147,9 +147,9 @@ def test_the_live_tab_keeps_its_size_with_the_longest_plan(app, store, monkeypat
     view.show()
     app.processEvents()
     panel = view.fuel_panel
-    assert labels(panel) == {'lap': ('Runde 99 · 100.0 l', 'none'), 'range': ('999.9 R', 'none'),
-                             'rest': ('-100.0 l · Reserve', 'warn'), 'extra': ('-100.0 l · Reserve', 'warn'),
-                             'stop': ('9 · Runde 99–100 · +100.0 l', 'warn'), 'note': 'kein Stopp hält die Reserve'}
+    assert labels(panel) == {'lap': ('Runde 99 · 100,0 l', 'none'), 'range': ('999,9 R', 'none'),
+                             'rest': ('-100,0 l · Reserve', 'warn'), 'extra': ('-100,0 l · Reserve', 'warn'),
+                             'stop': ('9 · Runde 99–100 · +100,0 l', 'warn'), 'note': 'kein Stopp hält die Reserve'}
     # The tab needs no more room than the window gives it, so the right column is not pushed out.
     needed = view.minimumSizeHint()
     assert needed.width() <= width and needed.height() <= height, (needed.width(), needed.height())
@@ -173,17 +173,17 @@ def test_the_texts_of_plans_made_by_hand():
     advice = dict.fromkeys(FIELDS) | {'lap': 5, 'fuel': 20.0, 'stop_from': 7, 'stop_to': 7,
                                       'plan': plan_of('Reserve', 10.0, 1.0, stops=1, add=2.0),
                                       'extra': {'rest': -1.0, 'state': 'fehlt'}}
-    assert texts(advice) == {'lap': ('Runde 5 · 20.0 l', 'none'), 'range': ('10.0 R', 'none'),
-                             'rest': ('1.0 l · Reserve', 'warn'), 'extra': ('-1.0 l · fehlt', 'bad'),
-                             'stop': ('1 · Runde 7 · +2.0 l', 'warn'), 'note': ''}
+    assert texts(advice) == {'lap': ('Runde 5 · 20,0 l', 'none'), 'range': ('10,0 R', 'none'),
+                             'rest': ('1,0 l · Reserve', 'warn'), 'extra': ('-1,0 l · fehlt', 'bad'),
+                             'stop': ('1 · Runde 7 · +2,0 l', 'warn'), 'note': ''}
     # A range of 0 laps is still a known range, the stops are not known.
     advice['plan'] = plan_of('fehlt', 0.0, -6.0)
-    assert texts(advice) == {'lap': ('Runde 5 · 20.0 l', 'none'), 'range': ('0.0 R', 'none'),
-                             'rest': ('-6.0 l · fehlt', 'bad'), 'extra': ('-1.0 l · fehlt', 'bad'),
+    assert texts(advice) == {'lap': ('Runde 5 · 20,0 l', 'none'), 'range': ('0,0 R', 'none'),
+                             'rest': ('-6,0 l · fehlt', 'bad'), 'extra': ('-1,0 l · fehlt', 'bad'),
                              'stop': ('—', 'none'), 'note': ''}
     # Less than a lap to go: the strategy has no state, so there is the lap and the reason.
     advice['plan'], advice['extra'] = plan(20.0, 2.0, 0.5), plan(20.0, 2.0, 1.5)
-    assert texts(advice) == EMPTY | {'lap': ('Runde 5 · 20.0 l', 'none'), 'note': 'Daten fehlen'}
+    assert texts(advice) == EMPTY | {'lap': ('Runde 5 · 20,0 l', 'none'), 'note': 'Daten fehlen'}
     # Nothing at all: no word either, not None.
     assert texts(dict.fromkeys(FIELDS)) == EMPTY | {'note': ''}
 

@@ -11,6 +11,8 @@ Thresholds are fixed (not car-specific) — generic Formula-car ranges:
 from PySide6.QtWidgets import QFrame, QGridLayout, QLabel
 from PySide6.QtCore import Slot
 
+from gui.style import dec
+
 
 QSS = """
 QFrame#CarStatusPanel {
@@ -135,5 +137,5 @@ class CarStatusPanel(QFrame):
 
         # Voltage
         lbl = self._value_labels['voltage']
-        lbl.setText(f"{volt:.1f}" if volt is not None else '—')
+        lbl.setText(dec(volt, ".1f") if volt is not None else '—')
         self._set_level(lbl, _voltage_level(volt))

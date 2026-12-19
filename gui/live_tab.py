@@ -12,6 +12,7 @@ from gui.qualifying_panel import QualifyingPanel
 from gui.map_widget import MapWidget
 from gui.car_status_panel import CarStatusPanel
 from gui.fuel_panel import FuelPanel
+from gui.style import dec
 
 
 HEADER_QSS = """
@@ -192,7 +193,7 @@ class LiveTab(QWidget):
             if b is None:
                 bests_txt_parts.append(f"S{i+1} —")
             else:
-                bests_txt_parts.append(f"S{i+1} {b:.2f}s")
+                bests_txt_parts.append(f"S{i+1} {dec(b, '.2f')}s")
         bests_txt = "    ".join(bests_txt_parts) if bests_txt_parts else ""
 
         if not sd:
@@ -208,16 +209,16 @@ class LiveTab(QWidget):
         is_new_best = sd.get('is_new_best', False)
 
         if is_new_best:
-            head = f"S{idx+1}: {t:.3f}s  · BESTZEIT"
+            head = f"S{idx+1}: {dec(t, '.3f')}s  · BESTZEIT"
             sign = "best"
         elif delta < 0:
-            head = f"S{idx+1}: {t:.3f}s  ({delta:+.3f}s)"
+            head = f"S{idx+1}: {dec(t, '.3f')}s  ({dec(delta, '+.3f')}s)"
             sign = "neg"
         elif delta > 0:
-            head = f"S{idx+1}: {t:.3f}s  ({delta:+.3f}s)"
+            head = f"S{idx+1}: {dec(t, '.3f')}s  ({dec(delta, '+.3f')}s)"
             sign = "pos"
         else:
-            head = f"S{idx+1}: {t:.3f}s"
+            head = f"S{idx+1}: {dec(t, '.3f')}s"
             sign = "none"
 
         self.sector_delta_label.setText(

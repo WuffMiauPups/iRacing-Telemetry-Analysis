@@ -1,6 +1,7 @@
 """TimingPanel — ahead / me / behind blocks with gap + catch info."""
 
 from html import escape
+from gui.style import dec
 from PySide6.QtWidgets import QFrame, QVBoxLayout, QLabel
 from PySide6.QtCore import Qt, Slot
 
@@ -47,7 +48,7 @@ def _fmt_lap(sec):
 def _fmt_sectors(sectors):
     if not sectors:
         return "<span style='color:#777'>---</span>"
-    return "    ".join(f"<b>S{i+1}</b> {s:.2f}s" for i, s in enumerate(sectors))
+    return "    ".join(f"<b>S{i+1}</b> {dec(s, '.2f')}s" for i, s in enumerate(sectors))
 
 
 def _fmt_catch(catch, is_ahead):
@@ -60,18 +61,18 @@ def _fmt_catch(catch, is_ahead):
 
     parts = []
     if gap is not None:
-        parts.append(f"<b>Gap:</b> {gap:.2f}s")
+        parts.append(f"<b>Gap:</b> {dec(gap, '.2f')}s")
     if delta:
         if is_ahead:
             if gaining:
-                parts.append(f"<span style='color:#c0f55b'>+{abs(delta):.3f}s/Rnd schneller</span>")
+                parts.append(f"<span style='color:#c0f55b'>+{dec(abs(delta), '.3f')}s/Rnd schneller</span>")
             else:
-                parts.append(f"<span style='color:#ff816f'>-{abs(delta):.3f}s/Rnd langsamer</span>")
+                parts.append(f"<span style='color:#ff816f'>-{dec(abs(delta), '.3f')}s/Rnd langsamer</span>")
         else:
             if gaining:
-                parts.append(f"<span style='color:#ff816f'>kommt {abs(delta):.3f}s/Rnd näher</span>")
+                parts.append(f"<span style='color:#ff816f'>kommt {dec(abs(delta), '.3f')}s/Rnd näher</span>")
             else:
-                parts.append(f"<span style='color:#c0f55b'>verliert {abs(delta):.3f}s/Rnd</span>")
+                parts.append(f"<span style='color:#c0f55b'>verliert {dec(abs(delta), '.3f')}s/Rnd</span>")
     if laps is not None and laps > 0:
         if is_ahead:
             parts.append(f"<b style='color:#c0f55b'>in ~{laps:.0f} Rnd eingeholt</b>")
