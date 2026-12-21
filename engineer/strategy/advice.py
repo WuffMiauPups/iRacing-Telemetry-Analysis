@@ -24,7 +24,7 @@ class Advisor:
         The forecast starts afresh with every session and runs in a race only.
         """
         values = sample(tick)
-        if values is None:
+        if values is None or not values['SessionTick']:  # now and then an empty tick arrives
             return
         number = values['SessionNum']
         if number != self.session:

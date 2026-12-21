@@ -23,7 +23,7 @@ from telemetry.tick_source import BufferRing
 from telemetry.track_map import TrackMapper
 from tests.fake_sim import CHANNELS, FakeSim, drive
 from tests.test_fuel_live import LAYOUT, ticks
-from tests.test_fuel_replay import CROSSINGS, HZ, past_the_line, recording
+from tests.test_fuel_replay import CROSSINGS, HZ, past_the_line, pit_stop, recording
 from tests.test_recording import Connection
 
 SETTINGS = ((30.0, 0.0, None), (30.0, 13.2, True), (30.0, 16.0, True), (None, 1.5, True), (30.0, 16.0, False))
@@ -324,3 +324,29 @@ def test_the_worker_looks_up_the_cost_of_a_stop():
                                       weekend_info={'TrackName': track} if track else None)
         worker._fuel_plan()
     assert calls == [STOP_COST['Ferrari 296 GT3', 'monza full'], None, None, None, None]
+
+
+@pytest.mark.parametrize('empty', [(20,), (49,), (249,), (700,), (849, 850), range(900, 960), (1040,), (1120,)])
+def test_an_empty_tick_changes_nothing(empty):
+    # Now and then a tick arrives with nothing in it. It is not another session.
+    data = pit_stop()  # pit road from 1000 to 1150
+    data['SessionNum'][:] = 2
+    nothing = {name: np.zeros_like(values) for name, values in data.items()}
+    kinds = {0: 'Practice', 2: 'Race'}
+    plain, disturbed = Advisor(kinds.get, HZ), Advisor(kinds.get, HZ)
+    for (n, tick), (_, blank) in zip(ticks(data), ticks(nothing)):
+        if n in empty:
+            disturbed.take(blank._replace(time=n / HZ))
+        for advisor in (plain, disturbed):
+            advisor.take(tick._replace(time=n / HZ))
+        assert disturbed.advice(n / HZ, 30.0, 0.0, True) == plain.advice(n / HZ, 30.0, 0.0, True), n
+    assert plain.live.points[1:]
+
+
+def test_empty_ticks_are_no_sign_of_life():
+    advisor = fed(recording(), upto=300)
+    nothing = {name: np.zeros_like(values) for name, values in recording().items()}
+    for n, tick in ticks(nothing):
+        if n > 300:
+            advisor.take(tick._replace(time=n / HZ))
+    assert shown(advisor.advice(30.0 + LIMIT + .05)) == {'note': STALE}
