@@ -9,6 +9,7 @@ import time
 
 from engineer.strategy.field import Field
 from engineer.strategy.monza_window import Entries, project
+from engineer.strategy.pitloss import YELLOW
 from engineer.strategy.relative import Relative
 from engineer.strategy.shadow import FIELDS, OPTIONAL
 from engineer.strategy.live import LIMIT
@@ -17,7 +18,9 @@ from engineer.replay.pit_reference import scenarios
 ROOT = Path(__file__).resolve().parents[2] / 'AI_Development'
 REPLAY = ROOT/'LS07'/'Monza.json'
 CHANNELS = (*FIELDS,*OPTIONAL,'Lap','FuelLevel','SessionTimeRemain','PitSvFuel','PitSvFlags',
-            'CarIdxClassPosition','OnPitRoad','LapDistPct','IsOnTrack')
+            'CarIdxClassPosition','OnPitRoad','LapDistPct','IsOnTrack','PitRepairLeft','PitOptRepairLeft')
+CAUTION = 0x4000 | 0x8000  # irsdk_Flags: caution, caution waving; the rest of YELLOW is local
+REPAIR = 0x100000          # irsdk_Flags: the car has to be repaired
 
 
 def reference():
@@ -49,7 +52,9 @@ class Driver:
         self.line = self.last = self.issued = self.plan_key = None
         self.plans = []
         self.bad = False
+        self.repair = self.slow = False  # during the stop
         self.approach = self.stop = self.exit_tick = None
+        self.void = None  # why there is no forecast for this stop
         self.measured = {}
 
     def name(self,i):
@@ -58,6 +63,7 @@ class Driver:
     def fuel(self,row,tick):
         x = float(row['LapDistPct'])
         fuel = num(row['FuelLevel'])
+        yellow = bool(int(row['SessionFlags']) & YELLOW)
         if self.last is not None:
             old,prev,litres = self.last
             if (tick-old>6 or not -.001<=x<=1 or not -.001<=prev<=1 or
@@ -65,13 +71,13 @@ class Driver:
                     or fuel>litres+.05):
                 self.bad = True
             if .95<prev<=1 and -.001<=x<.05:
-                if self.line and not self.bad and not row['OnPitRoad'] and fuel is not None:
+                if self.line and not self.bad and not yellow and not row['OnPitRoad'] and fuel is not None:
                     start,initial = self.line
                     if 75 <= (tick-start)/self.hz <= 165 and 0<initial-fuel<10:
                         self.uses.append(initial-fuel)
                 self.line = (tick,fuel) if fuel is not None else None
                 self.bad = False
-        self.bad |= bool(row['OnPitRoad'] or not row['IsOnTrack'])
+        self.bad |= bool(yellow or row['OnPitRoad'] or not row['IsOnTrack'])
         self.last = tick,x,fuel
         return sum(a*b for a,b in zip(self.uses,(1,2,3)))/6 if len(self.uses)==3 else None
 
@@ -133,8 +139,12 @@ class Driver:
         if not service & 16:
             added = 0.
         x = float(row['LapDistPct'])
+        flags = int(row['SessionFlags'])
+        reason = ('repair' if not pit and (flags & REPAIR or row['PitRepairLeft']>0) else
+                  'caution' if flags & CAUTION else None)
         state = ('finish' if int(row['SessionState'])==5 else
                  'pit' if pit else 'waiting' if not row['IsOnTrack'] or not -.001<=x<=1 else
+                 reason if reason else
                  'no_service' if not added else 'tyres' if service & 15 else 'running')
         window = (state,added,service,int(row['Lap']),x>=self.ref['entry'])
         changed = window!=self.plan_key
@@ -142,6 +152,19 @@ class Driver:
             self.stop = self.approach if self.approach and tick-self.approach['tick'] < 30*self.hz else None
             self.exit_tick = None
             self.measured = {}
+            self.repair = False
+            self.slow = bool(self.stop and self.stop['yellow'])
+        # What was forecast before no longer holds for the stop.
+        if reason:
+            self.approach = self.stop = None
+            self.void = reason
+        elif not pit and x<self.ref['entry']:
+            self.void = None
+        if pit and (flags & REPAIR or row['PitRepairLeft']>0 or row['PitOptRepairLeft']>0):
+            self.repair = True
+        self.slow |= bool(flags & YELLOW)
+        if self.approach:
+            self.approach['yellow'] |= bool(flags & YELLOW)
         if state!='pit' and self.stop and not self.exit_tick:
             self.exit_tick = tick
         if self.stop and self.exit_tick and tick-self.exit_tick > 25*self.hz:
@@ -166,6 +189,12 @@ class Driver:
             if items:
                 first = items[0]
                 return [self.name(first['car']),first['seconds']]
+        def beside(side):
+            car = rel['beside'][side]
+            if car is not None:
+                return [self.name(car),'pit' if row['CarIdxTrackSurface'][car]==2 else 'off']
+        # Also the cars in the classification that never showed a position.
+        known = {int(i) for i in rel['missing_age_s']} | (self.field.blind.ranked - self.relative.states.keys())
         fuel = num(row['FuelLevel'])
         plans = []
         for plan in self.plans:
@@ -174,14 +203,15 @@ class Driver:
                 left = round(fuel-use*max(0.,plan['lap']-int(row['Lap'])+1-x),2)
             plans.append(dict(plan,left=left))
         if state=='running' and x < self.ref['entry'] and plans:
-            self.approach = dict(tick=tick,plan=plans[0])
+            self.approach = dict(tick=tick,plan=plans[0],yellow=bool(flags & YELLOW))
         if mark:
             self.measured[mark] = dict(front=neighbor('ahead'),back=neighbor('behind'))
-        review = dict(plan=self.stop['plan'],actual=dict(self.measured)) if self.stop and not plans else None
-        return dict(status=state,review=review,tick=tick,lap=int(row['Lap']),share=num(x),pos=int(row['CarIdxClassPosition'][own]),
+        review = dict(plan=self.stop['plan'],actual=dict(self.measured),repair=self.repair,yellow=self.slow) if self.stop and not plans else None
+        return dict(status=self.void if state=='pit' and not review and self.void else state,review=review,tick=tick,lap=int(row['Lap']),share=num(x),pos=int(row['CarIdxClassPosition'][own]),
                     own=self.name(own),remaining=num(row['SessionTimeRemain']),fuel=fuel,
                     added=added,use=num(use) if use else None,front=neighbor('ahead'),back=neighbor('behind'),
-                    missing=len(rel['missing_age_s']),plans=plans,issued=self.issued)
+                    beside_front=beside('ahead'),beside_back=beside('behind'),yellow=bool(flags & YELLOW),
+                    missing=len(known-{own}),plans=plans,issued=self.issued)
 
 
 class LiveDriver:

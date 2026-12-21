@@ -15,6 +15,8 @@ INK, DIM, LIME, BLUE, WARN = '#f2f6fc','#a2b3c9','#c0f55b','#69ceff','#ffbf69'
 BG, PANEL = '#0d1117','#151e29'
 NOTES = dict(waiting='Warte auf Renntelemetrie',missing='Daten fehlen',stale='Daten veraltet',
              pit='Boxengasse',tyres='Reifenservice ohne Referenz',no_service='Kein Tankservice',
+             repair='Pflichtreparatur  ·  Dauer offen, keine Prognose',
+             caution='Gelbphase  ·  keine Prognose',
              finish='Zielflagge',unsupported='Monza GP  ·  Ferrari 296 GT3',
              replay_missing='Replay nicht gefunden',running='Sammle Abschnittszeiten')
 
@@ -103,6 +105,9 @@ class Board(QWidget):
             label(116,y,'#'+pair[0] if pair else '—',24)
             label(326,y,value(pair[1] if pair else None,2,' s'),29,
                   WARN if pair and pair[1] is not None and pair[1]<1 else INK,True,'right')
+        for key,y in [('beside_front',206),('beside_back',301)]:
+            if f.get(key):
+                label(116,y,'#'+f[key][0]+(' an der Boxengasse' if f[key][1]=='pit' else ' neben der Strecke'),14,WARN,width=220)
         rect(27,217,306,70,'#253133',9)
         rect(27,217,5,70,LIME,2)
         label(47,251,'#'+f.get('own','—'),30,LIME)
@@ -110,8 +115,11 @@ class Board(QWidget):
         label(31,380,str(f.get('missing','—'))+' Gegner ohne Position',16,WARN,False)
         rect(364,94,826,315,PANEL)
         label(384,125,'BOXENFENSTER',17)
-        label(1168,125,'VORN     /     HINTEN' if f.get('review') else 'OHNE GEGNERSTOPPS   /   100 m NACH AUSFAHRT',14,BLUE,True,'right',520)
         review = f.get('review')
+        if f.get('yellow') if plans else review and review.get('yellow'):
+            rect(526,106,262,37,'#403328',7)
+            label(657,124,'GELB  ·  NICHT EINGERECHNET',15,WARN,True,'center',250)
+        label(1168,125,'VORN     /     HINTEN' if f.get('review') else 'OHNE GEGNERSTOPPS   /   100 m NACH AUSFAHRT',14,BLUE,True,'right',520)
         if review and not plans:
             previous = review['plan']
             label(389,181,'R'+str(previous['lap'])+'   /   PROGNOSE',16,DIM)
@@ -123,7 +131,10 @@ class Board(QWidget):
                 label(389,y,name+('    100 m' if j==0 else '    500 m'),21,BLUE)
                 label(683,y,gap(actual.get('front')),23)
                 label(945,y,gap(actual.get('back')),23)
-            label(390,382,'Vorn  /  hinten   ·   Fehlende Durchfahrtszeiten bleiben offen',16,DIM,False, width=775)
+            if review.get('repair'):
+                label(390,382,'Reparatur in der Box gemeldet   ·   nicht in der Prognose',16,WARN,False,width=775)
+            else:
+                label(390,382,'Vorn  /  hinten   ·   Fehlende Durchfahrtszeiten bleiben offen',16,DIM,False, width=775)
         elif not plans:
             label(772,251,NOTES.get(f['status'],'—'),26,DIM,True,'center',780)
         else:

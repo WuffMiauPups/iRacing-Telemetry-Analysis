@@ -86,6 +86,7 @@ class Relative:
             self.finished = True
         self.previous = current
         self.road = {}
+        self.beside = {}  # neither on the track nor in the pits
         self.states = {}
         for i, cls in enumerate(row['CarIdxClass']):
             if cls < 0:
@@ -98,6 +99,7 @@ class Relative:
                 self.states[i] = 'pit'
             elif row['CarIdxTrackSurface'][i] != 3:
                 self.states[i] = 'off_track'
+                self.beside[i] = share % 1
             else:
                 self.road[i] = share % 1
                 if i not in self.trails:
@@ -110,6 +112,16 @@ class Relative:
         if self.last_close and (own not in self.road or self.last_close[0] not in self.road):
             self.last_close = None
         return True
+
+    def nearer(self, own, side, ahead):
+        """The nearest car beside the track, if no neighbour on it is as near."""
+        found = []
+        for car, share in self.beside.items():
+            delta = (share - self.road[own] + .5) % 1 - .5
+            if (delta >= 0) == ahead:
+                found.append((abs(delta), car))
+        if found and (not side or min(found)[0] < side[0]['distance']):
+            return min(found)[1]
 
     def snapshot(self):
         session, state, own, _ = self.key
@@ -130,6 +142,10 @@ class Relative:
                                  state=self.states[car]))
         for side in (ahead, behind):
             side.sort(key=lambda c: c['distance'])
+        beside = {'ahead': None, 'behind': None}
+        if self.states.get(own) == 'road':
+            beside = {name: self.nearer(own, side, ahead=name == 'ahead')
+                      for name, side in (('ahead', ahead), ('behind', behind))}
         front = ahead[0] if ahead else None
         gap = front['seconds'] if front else None
         # The nearest untimed car must never be skipped for a more distant one.
@@ -146,7 +162,7 @@ class Relative:
         return dict(session=session, tick=self.tick, own=own, state=self.states.get(own, 'missing'),
                     ahead=ahead, behind=behind, missing_age_s=ages, lost_ticks=self.lost,
                     excluded={str(i): s for i, s in self.states.items() if s in ('pit', 'off_track')},
-                    traffic=traffic, close_s=(self.tick-self.last_close[1])/self.hz if self.last_close else 0.)
+                    beside=beside, traffic=traffic, close_s=(self.tick-self.last_close[1])/self.hz if self.last_close else 0.)
 
 
 def record_relative(rows, stream, hz=60, extra_ticks=(), observe=None, delay=None):

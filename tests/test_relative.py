@@ -199,3 +199,29 @@ def test_identical_return_scenarios_do_not_share_mutable_data(monkeypatch):
         assert low == mid == high
         low['unknown'][20] = 'test'
         assert 20 not in mid['unknown'] and 20 not in high['unknown']
+
+
+@pytest.mark.parametrize('share, beside', [
+    ({2: .01}, (2, None)),            # nearer than the car on the track .05 ahead, across the line
+    ({2: .06}, (None, None)),         # further away than that car
+    ({2: .01, 3: .02}, (2, None)), ({2: .02, 3: .01}, (3, None)),
+    ({2: .95}, (None, 2)),            # nobody on the track behind
+    ({2: .01, 3: .98}, (2, 3))])
+def test_a_car_beside_the_track_is_named_only_when_nearest(share, beside):
+    # The own car is at .995, car 1 on the track at .045.
+    rows = [sample(t) for t in range(160,200)]
+    for r in rows:
+        for car in (2,3):
+            r['CarIdxClass'].append(1)
+            r['CarIdxLapCompleted'].append(0)
+            r['CarIdxOnPitRoad'].append(False)
+            r['CarIdxTrackSurface'].append(0)
+            r['CarIdxLapDistPct'].append(share.get(car,-1.))
+    result = run(rows)
+    assert (result['beside']['ahead'], result['beside']['behind']) == beside
+    assert [g['car'] for g in result['ahead']+result['behind']] == [1]
+    # Back on the track it is a neighbour, and with the own car off the track there are no sides.
+    rows.append(sample(200))
+    assert run(rows)['beside'] == {'ahead': None, 'behind': None}
+    rows[-2]['CarIdxTrackSurface'][0] = 0
+    assert run(rows[:-1])['beside'] == {'ahead': None, 'behind': None}
