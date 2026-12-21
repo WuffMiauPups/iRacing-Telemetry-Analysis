@@ -1,14 +1,14 @@
 """What the live display shows about fuel: the forecast of the last line
 crossing of a race and the plan made from it."""
 
-from engineer.strategy.fuel import plan, rule
+from engineer.strategy.fuel import laps_with_stops, plan, rule
 from engineer.strategy.live import NO_DATA, LiveFuel, sample
 
 NO_RACE = 'kein Rennen'
 NO_LAP = 'Prognose ab der ersten Runde'
 NO_WHOLE_LAP = 'Prognose ab der ersten ganzen Runde'
 NOT_FALLING = 'keine Prognose: der Tank sinkt nicht'
-FIELDS = ('note', 'lap', 'fuel', 'per_lap', 'laps_left', 'plan', 'extra', 'rule', 'stop_from', 'stop_to')
+FIELDS = ('note', 'lap', 'fuel', 'per_lap', 'laps_left', 'plan', 'extra', 'rule', 'stop_from', 'stop_to', 'stop_time')
 
 
 class Advisor:
@@ -36,7 +36,7 @@ class Advisor:
         if self.live:
             self.live.feed(values, tick.time)
 
-    def advice(self, now, capacity=None, reserve=0.0, refuel=None):
+    def advice(self, now, capacity=None, reserve=0.0, refuel=None, cost=None):
         """The state at the last line crossing with its plan, as it is and
         with one lap more.
 
@@ -44,7 +44,9 @@ class Advisor:
         there is no plan, and `note` says why. `rule` says why a plan is not
         to be read for stops. The stop laps are race laps:
         the first stop comes at the end of lap `stop_from` at the earliest and
-        of lap `stop_to` at the latest.
+        of lap `stop_to` at the latest. `cost` is what a stop costs with this
+        car on this track; `stop_time` are the seconds taken off the race for
+        the stops, None where the laps to go are those without a stop.
         """
         out = dict.fromkeys(FIELDS)
         if self.live is None:
@@ -59,9 +61,12 @@ class Advisor:
             out['note'] = (NOT_FALLING if row['used'] is not None and not last.get('pit') else
                            NO_WHOLE_LAP if last.get('pit') or 'behind' in self.live.points[0] else NO_LAP)
             return out
-        first = plan(row['fuel'], row['per_lap'], row['laps_left'], capacity, reserve, refuel)
-        out.update(per_lap=row['per_lap'], laps_left=row['laps_left'], plan=first, rule=rule(refuel),
-                   extra=plan(row['fuel'], row['per_lap'], row['laps_left'] + 1, capacity, reserve, refuel))
+        settings = capacity, reserve, refuel
+        laps, seconds = laps_with_stops(row['fuel'], row['per_lap'], row['laps_left'], row['remaining'], row['pace'],
+                                        cost, *settings)
+        first = plan(row['fuel'], row['per_lap'], laps, *settings)
+        out.update(per_lap=row['per_lap'], laps_left=laps, plan=first, rule=rule(refuel), stop_time=seconds,
+                   extra=plan(row['fuel'], row['per_lap'], laps + 1, *settings))
         if first['stops']:
             out.update(stop_from=row['lap'] + first['earliest'], stop_to=row['lap'] + first['latest'])
         return out

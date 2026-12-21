@@ -39,13 +39,16 @@ def test_the_panel_shows_the_plan_of_the_strategy(app, store):
     panel.update_snapshot({'fuel_plan': advisor.advice(110.0, 30.0, 13.2, True)})
     assert labels(panel) == {'lap': ('Runde 5 · 20,0 l', 'none'), 'range': ('10,0 R', 'none'),
                              'rest': ('14,0 l · reicht', 'ok'), 'extra': ('12,0 l · Reserve', 'warn'),
-                             'stop': ('keiner', 'ok'), 'note': ''}
+                             'stop': ('keiner', 'ok'), 'note': 'Boxenzeit nicht eingerechnet'}
+    # Enough for a lap more too: nothing to say about stops.
+    panel.update_snapshot({'fuel_plan': advisor.advice(110.0, 30.0, 11.8, True)})
+    assert labels(panel)['extra'] == ('12,0 l · reicht', 'ok') and labels(panel)['note'] == ''
     # The same without the right to fill up: nothing on stops, not even 'none', and why.
     for refuel, why in ((None, 'Reglement ungeklärt'), (False, 'Betankung verboten')):
         panel.update_snapshot({'fuel_plan': advisor.advice(110.0, 30.0, 13.2, refuel)})
         assert labels(panel) == {'lap': ('Runde 5 · 20,0 l', 'none'), 'range': ('10,0 R', 'none'),
                                  'rest': ('14,0 l · reicht', 'ok'), 'extra': ('12,0 l · Reserve', 'warn'),
-                                 'stop': ('—', 'none'), 'note': why}
+                                 'stop': ('—', 'none'), 'note': why + ' · Boxenzeit nicht eingerechnet'}
     # 16 l reserve: 2 l are missing. Not known whether filling up is allowed: no stop, and why.
     panel.update_snapshot({'fuel_plan': advisor.advice(110.0, 30.0, 16.0, None)})
     assert labels(panel) == {'lap': ('Runde 5 · 20,0 l', 'none'), 'range': ('10,0 R', 'none'),
@@ -60,6 +63,17 @@ def test_the_panel_shows_the_plan_of_the_strategy(app, store):
     panel.update_snapshot({'fuel_plan': advisor.advice(110.0, 30.0, 18.5, True)})
     assert labels(panel)['stop'] == ('—', 'none')
     assert labels(panel)['note'] == 'kein Stopp hält die Reserve · Boxenzeit nicht eingerechnet'
+
+
+def test_the_panel_names_the_time_of_the_stop(app, store):
+    from gui.fuel_panel import FuelPanel
+    panel = FuelPanel(store=store())
+    # See test_the_plan_takes_the_time_of_the_stop_off_the_race: six laps to go, 21 s for the stop.
+    panel.update_snapshot({'fuel_plan': fed(recording(tank=8.0), upto=300).advice(30.0, 30.0, 0.0, True, (15.0, 1.0))})
+    assert labels(panel) == {'lap': ('Runde 1 · 6,0 l', 'none'), 'range': ('3,0 R', 'none'),
+                             'rest': ('-6,0 l · fehlt', 'bad'), 'extra': ('-8,0 l · fehlt', 'bad'),
+                             'stop': ('1 · Runde 2–4 · +6,0 l', 'warn'),
+                             'note': 'Boxenzeit 21 s eingerechnet, ohne Reifenwechsel'}
 
 
 def test_the_panel_shows_why_there_is_no_plan(app, store):

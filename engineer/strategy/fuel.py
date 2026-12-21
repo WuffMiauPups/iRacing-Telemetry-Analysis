@@ -11,6 +11,10 @@ from engineer.replay.fuel import replay
 from telemetry.recordings import read_ibt
 
 EPS = 1e-6  # laps: 30 l at 3 l a lap are ten laps, not nine
+# What a stop costs against driving on, by car and track: seconds without the fuel, litres per second.
+# From recorded stops without a mandatory repair; the tyre change some of them had is not in it.
+STOP_COST = {('Ferrari 296 GT3', 'monza full'): (21.5, 2.59),
+             ('Ferrari 296 GT3', 'spa 2024 up'): (18.1, 2.59)}
 FIELDS = ('range', 'rest', 'state', 'missing', 'stops', 'earliest', 'latest', 'add', 'note')
 
 
@@ -60,6 +64,30 @@ def plan(fuel, per_lap, laps_left, capacity=None, reserve=0.0, refuel=None):
             out.update(stops=stops, latest=first, earliest=max(1, laps_left - stops * stint),
                        add=min(out['missing'], capacity - (fuel - first * per_lap)))
     return out
+
+
+def laps_with_stops(fuel, per_lap, laps_left, remaining, pace, cost, capacity=None, reserve=0.0, refuel=None):
+    """The laps to go with the time of the stops taken off, and that time.
+
+    `laps_left` is their number without a stop, `remaining` the seconds on the
+    race clock, `pace` those of a lap and `cost` an entry of STOP_COST or None.
+    A lap more is driven as long as the laps before it and the stops they need
+    fit into the clock. The number stays as it is, and the time is None, where
+    no stop is needed or known to be allowed, where the cost is not known, and
+    where the fuel lasts without a stop for the laps left with one, be it only
+    into the reserve: a driver who leaves the stop out has more laps to do.
+    """
+    if not cost:
+        return laps_left, None
+    still, rate = cost
+    for laps in range(laps_left, 0, -1):
+        tried = plan(fuel, per_lap, laps, capacity, reserve, refuel)
+        if not tried['stops'] or tried['state'] != 'fehlt':
+            break
+        seconds = tried['stops'] * still + tried['missing'] / rate
+        if (laps - 1) * pace + seconds < remaining:
+            return laps, seconds
+    return laps_left, None
 
 
 def saving(fuel, per_lap, laps_left, capacity=None, reserve=0.0, refuel=None, limit=None):

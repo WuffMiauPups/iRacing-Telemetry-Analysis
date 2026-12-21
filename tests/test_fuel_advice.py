@@ -13,7 +13,7 @@ import config
 from engineer.replay.fuel import replay
 from engineer.strategy import live as live_module
 from engineer.strategy.advice import FIELDS, NO_LAP, NO_RACE, NO_WHOLE_LAP, NOT_FALLING, Advisor
-from engineer.strategy.fuel import plan
+from engineer.strategy.fuel import STOP_COST, plan
 from engineer.strategy.live import FINISHED, LIMIT, NO_DATA, REFUELLED, STALE, WAITING
 from gui.worker import TelemetryWorker
 from telemetry.channel_archive import ChannelArchive
@@ -182,17 +182,17 @@ def test_the_age_limit_is_the_apps_limit_for_a_lost_sim(monkeypatch):
 def test_the_worker_hands_on_the_finished_plan(monkeypatch, capsys):
     worker = TelemetryWorker()
     worker.conn = SimpleNamespace(session_info={'Sessions': [{'SessionType': 'Practice'}, {'SessionType': 'Race'}]},
-                                  driver_info={'DriverCarFuelMaxLtr': 100.0, 'DriverCarMaxFuelPct': .5})
+                                  driver_info={'DriverCarFuelMaxLtr': 100.0, 'DriverCarMaxFuelPct': .5}, weekend_info=None)
     assert [worker._session_kind(number) for number in (0, 1, 2, -1)] == ['Practice', 'Race', None, None]
     calls = []
     worker.advisor = SimpleNamespace(advice=lambda *args: calls.append(args) or {'note': 'x'})
     monkeypatch.setattr('gui.worker.time.time', lambda: 1234.5)
     assert worker.fuel_settings == (0.0, None)
-    assert worker._fuel_plan() == {'note': 'x'} and calls == [(1234.5, 50.0, 0.0, None)]
+    assert worker._fuel_plan() == {'note': 'x'} and calls == [(1234.5, 50.0, 0.0, None, None)]
     worker.fuel_settings = (2.5, True)
     worker.conn.driver_info = None
     worker._fuel_plan()
-    assert calls[-1] == (1234.5, None, 2.5, True)
+    assert calls[-1] == (1234.5, None, 2.5, True, None)
     worker.conn.session_info = None
     assert worker._session_kind(0) is None
 
@@ -239,7 +239,7 @@ def test_the_kind_of_a_session_the_sim_has_not_described():
 
 def test_the_snapshot_carries_the_fuel_plan():
     worker = TelemetryWorker()
-    worker.conn = SimpleNamespace(connected=True, get=lambda name: None, driver_info={}, session_info={})
+    worker.conn = SimpleNamespace(connected=True, get=lambda name: None, driver_info={}, session_info={}, weekend_info={})
     worker.advisor = SimpleNamespace(advice=lambda *args: {'note': 'x'})
     assert worker._build_snapshot(False, None)['fuel_plan'] == {'note': 'x'}
 
@@ -293,3 +293,34 @@ def test_a_shortened_first_lap_is_not_taken_for_a_tank_that_rose():
     advice = fed(data, upto=900).advice(90.0, 30.0, 0.0, True)
     assert (advice['note'], advice['lap'], advice['laps_left']) == (None, 4, 4)
     assert advice['plan']['rest'] == pytest.approx(23.0, abs=1e-4)
+
+
+def test_the_plan_takes_the_time_of_the_stop_off_the_race():
+    # After lap 1: 6 l, 2 l and 20 s a lap, 135 s on the clock, 7 laps to go. A stop costs 15 s and
+    # one for each litre. Seven laps: 120 + 15 + 8 s are too many. Six: 100 + 15 + 6 s fit. 6 l are
+    # missing at the finish, 8 l with a lap more.
+    advisor = fed(recording(tank=8.0), upto=300)
+    advice = advisor.advice(30.0, 30.0, 0.0, True, (15.0, 1.0))
+    assert (advice['laps_left'], advice['stop_time']) == (6, pytest.approx(21.0, abs=1e-3))
+    assert (advice['plan']['stops'], advice['stop_from'], advice['stop_to']) == (1, 2, 4)
+    assert [advice[key]['rest'] for key in ('plan', 'extra')] == [pytest.approx(-6.0, abs=1e-4), pytest.approx(-8.0, abs=1e-4)]
+    # The forecast itself stays that of the driven laps.
+    assert advisor.live.row['laps_left'] == 7
+    # Without a cost, or without a stop to make, the laps are those of the forecast.
+    enough = fed(recording(), upto=300)
+    for source, args in ((advisor, (True,)), (advisor, (True, None)), (advisor, (None, (15.0, 1.0))),
+                         (enough, (True, (15.0, 1.0)))):
+        advice = source.advice(30.0, 30.0, 0.0, *args)
+        assert (advice['laps_left'], advice['stop_time']) == (7, None)
+
+
+def test_the_worker_looks_up_the_cost_of_a_stop():
+    calls = []
+    worker = TelemetryWorker()
+    worker.advisor = SimpleNamespace(advice=lambda *args: calls.append(args[-1]))
+    drivers = [{'CarIdx': 3, 'CarScreenName': 'BMW M4 GT3 EVO'}, {'CarIdx': 7, 'CarScreenName': 'Ferrari 296 GT3'}]
+    for track, own in (('monza full', 7), ('monza full', 3), ('imola', 7), (None, 7), ('monza full', None)):
+        worker.conn = SimpleNamespace(driver_info={'DriverCarIdx': own, 'Drivers': drivers},
+                                      weekend_info={'TrackName': track} if track else None)
+        worker._fuel_plan()
+    assert calls == [STOP_COST['Ferrari 296 GT3', 'monza full'], None, None, None, None]

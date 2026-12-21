@@ -10,7 +10,7 @@ import itertools
 import pytest
 
 from engineer.strategy import fuel as module
-from engineer.strategy.fuel import FIELDS, main, plan, saving
+from engineer.strategy.fuel import FIELDS, STOP_COST, laps_with_stops, main, plan, saving
 from tests.test_fuel_replay import HZ, recording
 
 
@@ -322,3 +322,50 @@ def test_command_prints_what_one_lap_more_asks_to_save(monkeypatch, capsys):
     assert main(['race.ibt', '13.2']) == 0
     assert 'Sparziel' not in capsys.readouterr().out
     assert main(['race.ibt', '13.2', '101']) == 2 and main(['race.ibt', '13.2', '-1']) == 2 and main(['race.ibt', '13.2', 'x']) == 2
+
+
+@pytest.mark.parametrize('fuel, laps_left, remaining, still, capacity, laps, seconds', [
+    # 2 l and 100 s a lap, 2 l a second at the stop. 10 l last five laps.
+    (10, 10, 950, 30, 40, 10, 35),       # nine laps and the stop take 935 s: a tenth is driven
+    (10, 10, 935, 30, 40, 9, 34),        # they take as long as the clock runs: no tenth. 8 l for nine laps
+    (10, 10, 930, 30, 40, 9, 34),
+    (10, 10, 950, 250, 40, 7, 252),      # a stop that costs more than two laps
+    (10, 12, 1190, 30, 10, 12, 67),      # a tank of 10 l: two stops and 14 l
+    (10, 12, 1160, 30, 10, 11, 66),
+    (10, 11, 1005, 30, 10, 10, 35),      # a lap less, and one stop is enough
+    (18, 10, 910, 30, 40, 10, None),     # nine laps with the stop, but nine need none: without it there are ten
+    (20, 10, 910, 30, 40, 10, None)])    # no stop needed
+def test_the_time_of_the_stops_is_taken_off_the_race(fuel, laps_left, remaining, still, capacity, laps, seconds):
+    found = laps_with_stops(fuel, 2, laps_left, remaining, 100, (still, 2), capacity, 0, True)
+    assert found == (laps, seconds if seconds is None else near(seconds))
+
+
+def test_the_laps_stay_as_they_are_without_a_cost_or_a_stop():
+    assert laps_with_stops(10, 2, 10, 930, 100, None, 40, 0, True) == (10, None)
+    for refuel in (None, False):
+        assert laps_with_stops(10, 2, 10, 930, 100, (30, 2), 40, 0, refuel) == (10, None)
+    # The size of the tank is not known; no stop keeps a reserve of 9 l.
+    assert laps_with_stops(10, 2, 10, 930, 100, (30, 2), None, 0, True) == (10, None)
+    assert laps_with_stops(10, 2, 10, 930, 100, (30, 2), 40, 9, True) == (10, None)
+    # The reserve is filled up too: 8 l and 2 l for nine laps.
+    assert laps_with_stops(10, 2, 10, 930, 100, (30, 2), 40, 2, True) == (9, near(35))
+
+
+def test_a_stop_only_for_the_reserve_takes_no_lap_off():
+    # 25.7 l at 2.8 l a lap: nine laps leave .5 l, less than the reserve of 1 l. With a stop for that
+    # there would be nine laps, but a driver who leaves it out has to do ten, and those need 28 l.
+    assert laps_with_stops(25.7, 2.8, 10, 980, 107.5, (21.5, 2.59), 52, 1, True) == (10, None)
+    # Without a reserve the same, with less in the tank the stop has to be made.
+    assert laps_with_stops(25.7, 2.8, 10, 980, 107.5, (21.5, 2.59), 52, 0, True) == (10, None)
+    assert laps_with_stops(25.0, 2.8, 10, 980, 107.5, (21.5, 2.59), 52, 1, True) == (9, near(21.5 + 1.2 / 2.59))
+
+
+def test_the_cost_of_a_stop_at_spa():
+    # Driving through 16.62 s and standing without service as at Monza, 1.46 s.
+    assert STOP_COST['Ferrari 296 GT3', 'spa 2024 up'] == (pytest.approx(18.08, abs=.05), 2.59)
+
+
+@pytest.mark.parametrize('litres, lost', [(32, 34.03), (38, 35.96)])
+def test_the_cost_of_a_stop_is_that_of_the_recorded_ones(litres, lost):
+    still, rate = STOP_COST['Ferrari 296 GT3', 'monza full']
+    assert still + litres / rate == pytest.approx(lost, abs=.5)

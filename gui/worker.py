@@ -25,6 +25,7 @@ from telemetry.lap_analysis import generate_lap_analysis
 from telemetry.session_meta import write_session_meta
 from telemetry.session_history import get_track_pb
 from engineer.strategy.advice import Advisor
+from engineer.strategy.fuel import STOP_COST
 
 
 RACE_LOGS_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'race_logs')
@@ -45,6 +46,12 @@ def _detect_session_type(conn):
     except Exception:
         pass
     return 'Session'
+
+
+def _car(info):
+    """The name of the driver's own car, None while it is not known."""
+    return next((d.get('CarScreenName') for d in info.get('Drivers') or []
+                 if d.get('CarIdx') == info.get('DriverCarIdx')), None)
 
 
 def _create_session_dir(track_name, session_type):
@@ -273,8 +280,7 @@ class TelemetryWorker(QObject):
             track = (self.conn.weekend_info or {}).get('TrackName')
             info = self.conn.driver_info or {}
             drivers = info.get('Drivers') or []
-            car = next((d.get('CarScreenName') for d in drivers
-                        if d.get('CarIdx') == info.get('DriverCarIdx')), None)
+            car = _car(info)
             numbers = {d['CarIdx']:str(d['CarNumber']) for d in drivers if 'CarNumber' in d}
             if self._display is not None:
                 # Session data that cannot be read for a moment says nothing;
@@ -319,7 +325,8 @@ class TelemetryWorker(QObject):
             capacity = (float(info.get('DriverCarFuelMaxLtr') or 0)
                         * float(info.get('DriverCarMaxFuelPct') or 0)) or None
             reserve, refuel = self.fuel_settings
-            return self.advisor.advice(time.time(), capacity, reserve, refuel)
+            cost = STOP_COST.get((_car(info), (self.conn.weekend_info or {}).get('TrackName')))
+            return self.advisor.advice(time.time(), capacity, reserve, refuel, cost)
         except Exception as e:
             message = f'{type(e).__name__}: {e}'
             if message != self._fuel_error:
