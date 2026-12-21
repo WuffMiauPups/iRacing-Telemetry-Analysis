@@ -85,6 +85,7 @@ def test_driver_thread_and_overshoot(monkeypatch):
 
 
 YELLOW, WAVING, CAUTION, CAUTION_WAVING, REPAIR = 0x8, 0x100, 0x4000, 0x8000, 0x100000
+BLACK, DISQUALIFY, FURLED = 0x10000, 0x20000, 0x80000
 
 
 @pytest.mark.parametrize('change, status', [
@@ -140,6 +141,79 @@ def test_the_reason_stays_through_the_stop(monkeypatch, change, status):
     # It says nothing about the next stop.
     model.feed(row(150,.05,lap=12,flags=0))
     assert model.feed(row(3000,.98,lap=12,pit=True))['status'] == 'pit'
+
+
+@pytest.mark.parametrize('change, status', [(dict(SessionFlags=CAUTION), 'caution'), (dict(SessionFlags=REPAIR), 'repair'),
+                                            (dict(SessionFlags=BLACK), 'black')])
+def test_the_reason_stays_on_pit_road_behind_the_line(monkeypatch, change, status):
+    model = engine(monkeypatch)
+    model.feed(dict(row(30,.9), **change))
+    for tick, x, lap in ((60,.98,11), (90,.02,12), (120,.05,12)):
+        assert model.feed(row(tick,x,lap=lap,pit=True))['status'] == status
+    # Outside it is gone, also for the next stop.
+    assert model.feed(row(150,.06,lap=12))['status'] == 'running'
+    assert model.feed(row(3000,.98,lap=12,pit=True))['status'] == 'pit'
+
+
+@pytest.mark.parametrize('flags, status', [
+    (BLACK, 'black'), (DISQUALIFY, 'disqualified'), (BLACK | DISQUALIFY, 'disqualified'), (BLACK | FURLED, 'black'),
+    (BLACK | REPAIR, 'black'), (BLACK | CAUTION, 'black'), (DISQUALIFY | REPAIR | CAUTION, 'disqualified')])
+def test_no_plan_with_a_black_flag_or_a_disqualification(monkeypatch, flags, status):
+    model = engine(monkeypatch)
+    assert model.feed(row(30,.885))['plans']
+    frame = model.feed(dict(row(31,.886), SessionFlags=flags))
+    assert (frame['status'], frame['plans'], frame['issued']) == (status, [], None)
+    # On pit road too, and the plan from before is not held against it.
+    for tick, x, lap in ((60,.98,11), (90,.02,12)):
+        frame = model.feed(dict(row(tick,x,lap=lap,pit=True), SessionFlags=flags))
+        assert (frame['status'], frame['plans'], frame['review']) == (status, [], None)
+
+
+def test_serving_a_penalty_is_no_stop(monkeypatch):
+    # As recorded: black through the whole of pit road, out a second after it.
+    model = engine(monkeypatch)
+    model.feed(row(30,.885))
+    for tick, x, lap, pit in ((60,.9,11,False), (90,.98,11,True), (120,.03,12,True), (150,.05,12,False)):
+        frame = model.feed(dict(row(tick,x,lap=lap,pit=pit), SessionFlags=BLACK))
+        assert (frame['status'], frame['plans'], frame['review']) == ('black', [], None)
+    frame = model.feed(row(210,.06,lap=12))
+    assert (frame['status'], len(frame['plans']), frame['review']) == ('running', 1, None)
+    # The real stop after it is compared as ever.
+    model.feed(row(3000,.885,lap=12))
+    frame = model.feed(row(3030,.98,lap=12,pit=True))
+    assert (frame['status'], frame['review']['plan']['lap']) == ('pit', 11)
+
+
+def test_a_black_flag_during_the_stop_ends_the_comparison(monkeypatch):
+    model = engine(monkeypatch)
+    model.feed(row(30,.885))
+    assert model.feed(row(60,.98,pit=True))['review']
+    for tick, flags in ((90, BLACK), (120, 0)):  # it is served before the car has left
+        frame = model.feed(dict(row(tick,.98,pit=True), SessionFlags=flags))
+        assert (frame['status'], frame['review']) == ('black', None)
+    frame = model.feed(row(150,.05,lap=12,flags=0))
+    assert (frame['status'], frame['review']) == ('no_service', None)
+
+
+@pytest.mark.parametrize('flags, status', [(0, 'finish'), (BLACK, 'black'), (DISQUALIFY, 'disqualified'),
+                                           (REPAIR, 'finish'), (FURLED, 'finish')])
+def test_a_penalty_is_still_named_under_the_checkered_flag(monkeypatch, flags, status):
+    # As recorded: the leader is home, the own car still has to serve it.
+    model = engine(monkeypatch)
+    model.feed(row(30,.6))
+    for tick, x, pit in ((60,.7,False), (90,.98,True)):
+        frame = model.feed(dict(row(tick,x,pit=pit), SessionState=5, SessionFlags=flags))
+        assert (frame['status'], frame['plans']) == (status, [])
+
+
+def test_a_furled_flag_changes_nothing(monkeypatch):
+    frames = []
+    for flags in (0, FURLED):
+        model = engine(monkeypatch)
+        frames.append([model.feed(dict(row(tick,x,lap=lap,pit=pit), SessionFlags=flags), force=True) for tick, x, lap, pit in
+                       ((30,.6,11,False), (60,.885,11,False), (90,.98,11,True), (120,.05,12,False), (150,.06,12,False))])
+    assert frames[0] == frames[1]
+    assert (frames[1][0]['status'], len(frames[1][0]['plans']), bool(frames[1][2]['review'])) == ('running', 1, True)
 
 
 def test_no_comparison_with_a_repair_flag_while_the_car_is_not_on_the_track(monkeypatch):

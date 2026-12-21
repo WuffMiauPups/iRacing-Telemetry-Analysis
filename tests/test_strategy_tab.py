@@ -62,7 +62,9 @@ def test_the_notes_are_written(drawn):
 
 
 @pytest.mark.parametrize('status, note', [('repair', 'Pflichtreparatur  ·  Dauer offen, keine Prognose'),
-                                          ('caution', 'Gelbphase  ·  keine Prognose')])
+                                          ('caution', 'Gelbphase  ·  keine Prognose'),
+                                          ('black', 'Black Flag  ·  Art der Strafe offen, keine Prognose'),
+                                          ('disqualified', 'Disqualifiziert  ·  keine Prognose')])
 def test_the_reason_for_no_plan_is_written(drawn, status, note):
     # Where there is no plan, nothing says that yellow is missing from it.
     texts = drawn(status=status, plans=[], yellow=True)
@@ -89,7 +91,8 @@ def test_the_new_notes_fit(drawn):
         if QFontDatabase.addApplicationFont(f'C:/Windows/Fonts/{name}.ttf') < 0:
             pytest.skip('font of the display not installed')
     for change in (dict(yellow=True, beside_front=['777', 'off'], beside_back=['777', 'pit']), dict(status='repair', plans=[]),
-                   dict(status='caution', plans=[]), dict(status='pit', plans=[], review=dict(REVIEW, repair=True))):
+                   dict(status='caution', plans=[]), dict(status='black', plans=[]), dict(status='disqualified', plans=[]),
+                   dict(status='pit', plans=[], review=dict(REVIEW, repair=True))):
         for text, share in drawn(**change).items():
-            if any(word in text for word in ('GELB', 'neben der', 'an der', 'Reparatur', 'reparatur', 'Gelbphase')):
+            if any(word in text for word in ('GELB', 'neben der', 'an der', 'Reparatur', 'reparatur', 'Gelbphase', 'Black', 'Disq')):
                 assert share < 1, text

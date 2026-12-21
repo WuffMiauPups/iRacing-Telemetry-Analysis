@@ -21,6 +21,8 @@ CHANNELS = (*FIELDS,*OPTIONAL,'Lap','FuelLevel','SessionTimeRemain','PitSvFuel',
             'CarIdxClassPosition','OnPitRoad','LapDistPct','IsOnTrack','PitRepairLeft','PitOptRepairLeft')
 CAUTION = 0x4000 | 0x8000  # irsdk_Flags: caution, caution waving; the rest of YELLOW is local
 REPAIR = 0x100000          # irsdk_Flags: the car has to be repaired
+BLACK = 0x10000            # irsdk_Flags: a penalty to serve; no channel tells which or how long
+DISQUALIFY = 0x20000       # irsdk_Flags; furled (0x80000) is a warning and changes nothing
 
 
 def reference():
@@ -140,7 +142,10 @@ class Driver:
             added = 0.
         x = float(row['LapDistPct'])
         flags = int(row['SessionFlags'])
-        reason = ('repair' if not pit and (flags & REPAIR or row['PitRepairLeft']>0) else
+        # Black stays on through pit road and goes out just after it.
+        penalty = 'disqualified' if flags & DISQUALIFY else 'black' if flags & BLACK else None
+        reason = (penalty if penalty else
+                  'repair' if not pit and (flags & REPAIR or row['PitRepairLeft']>0) else
                   'caution' if flags & CAUTION else None)
         state = ('finish' if int(row['SessionState'])==5 else
                  'pit' if pit else 'waiting' if not row['IsOnTrack'] or not -.001<=x<=1 else
@@ -207,7 +212,8 @@ class Driver:
         if mark:
             self.measured[mark] = dict(front=neighbor('ahead'),back=neighbor('behind'))
         review = dict(plan=self.stop['plan'],actual=dict(self.measured),repair=self.repair,yellow=self.slow) if self.stop and not plans else None
-        return dict(status=self.void if state=='pit' and not review and self.void else state,review=review,tick=tick,lap=int(row['Lap']),share=num(x),pos=int(row['CarIdxClassPosition'][own]),
+        status = penalty if state=='finish' and penalty else self.void if state=='pit' and not review and self.void else state
+        return dict(status=status,review=review,tick=tick,lap=int(row['Lap']),share=num(x),pos=int(row['CarIdxClassPosition'][own]),
                     own=self.name(own),remaining=num(row['SessionTimeRemain']),fuel=fuel,
                     added=added,use=num(use) if use else None,front=neighbor('ahead'),back=neighbor('behind'),
                     beside_front=beside('ahead'),beside_back=beside('behind'),yellow=bool(flags & YELLOW),

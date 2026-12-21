@@ -17,6 +17,8 @@ NOTES = dict(waiting='Warte auf Renntelemetrie',missing='Daten fehlen',stale='Da
              pit='Boxengasse',tyres='Reifenservice ohne Referenz',no_service='Kein Tankservice',
              repair='Pflichtreparatur  ·  Dauer offen, keine Prognose',
              caution='Gelbphase  ·  keine Prognose',
+             black='Black Flag  ·  Art der Strafe offen, keine Prognose',
+             disqualified='Disqualifiziert  ·  keine Prognose',
              finish='Zielflagge',unsupported='Monza GP  ·  Ferrari 296 GT3',
              replay_missing='Replay nicht gefunden',running='Sammle Abschnittszeiten')
 
