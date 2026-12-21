@@ -86,7 +86,7 @@ def test_one_forecast_per_crossing_before_the_finish():
     assert (six['used'], six['per_lap'], six['pace'], six['laps_left']) == (near(2.5), near(12.5 / 6), near(20), 2)
     assert (six['rest'], six['rest_extra']) == (near(17.5 - 25 / 6), near(17.5 - 37.5 / 6))
     assert six['error'] == near(17.5 - 25 / 6 - 13.5)
-    # Lap 7: 14.5 l over seven laps, the last one of 20 s; 10 s left: 1 to go.
+    # Lap 7: 14.5 l over seven laps, the fastest of the last three of 20 s; 10 s left: 1 to go.
     seven = rows[7]
     assert (seven['per_lap'], seven['pace'], seven['laps_left']) == (near(14.5 / 7), near(20), 1)
     assert (seven['rest'], seven['rest_extra']) == (near(15.5 - 14.5 / 7), near(15.5 - 29 / 7))
@@ -224,7 +224,7 @@ def test_wrong_number_of_laps_is_counted():
     assert len(whole['laps']) == 8
     # After lap 1: 125 s on the clock, 30 s a lap: 4.17 laps, 5 to go. Really 7.
     assert (rows[1]['laps_left'], rows[1]['laps_left_real']) == (5, 7)
-    # From lap 2 on the last lap took 20 s. 105, 85, 65, 45, 25, 5 s on the
+    # From lap 2 on the fastest of the last three took 20 s. 105, 85, 65, 45, 25, 5 s on the
     # clock: 6, 5, 4, 3, 2, 1 to go, as it really was.
     assert [row['laps_left'] for row in rows[2:]] == [row['laps_left_real'] for row in rows[2:]] == [6, 5, 4, 3, 2, 1]
     assert 'Rundenzahl daneben: 1\n' in report(whole, rows)
@@ -523,3 +523,50 @@ def test_a_spin_does_not_take_laps_off_the_race():
     data = recording(crossings=[50, 250, 450, 650, 1050, 1300, 1500, 1700])
     row = replay(data, session=0, hz=HZ)[1][4]
     assert (row['lap'], row['remaining'], row['pace'], row['laps_left'], row['laps_left_real']) == (4, near(55), near(20), 3, 3)
+
+
+def back_over_the_line(line, following):
+    """The race of the table, but past the line at `line` the car rolls back over it and drives on to the
+    one at `following`. Tank and clock are as they were. It is over the line again 24 samples later:
+    8 samples on, 12 back to .0175 of a lap before the line, 4 to be past it."""
+    data = recording()
+    i = np.arange(line, following)
+    way = np.interp(i, [line, line + 8, line + 20, following - 1], [0, .0425, -.0175, .999])
+    data['LapDistPct'][line:following] = way % 1
+    crossed = np.flatnonzero((data['LapDistPct'][:-1] > .9) & (data['LapDistPct'][1:] < .1)) + 1
+    assert set(crossed) - set(CROSSINGS) == {line + 24}
+    return data
+
+
+@pytest.mark.parametrize('line, following', [(50, 250), (850, 1050), (1500, 1700)])
+def test_a_line_crossed_twice_changes_no_forecast(line, following):
+    # Taken for a lap, the 2.4 s would be the pace: at 850 with 75 s left 32 laps to go instead of 4.
+    whole, rows = replay(back_over_the_line(line, following), session=0, hz=HZ)
+    assert [row['index'] for row in rows] == CROSSINGS[:-1] and len(whole['laps']) == 8
+    assert (whole, rows) == replay(recording(), session=0, hz=HZ)
+    assert [row['laps_left'] for row in rows] == [None, 7, 6, 5, 4, 3, 2, 1]
+
+
+def started_again(end=700, state=1):
+    """The race of the table up to sample `end`, then the whole of it in the same session: getting in
+    the car for 20 samples, the parade for 20 more, under way from the 40th on. The ticks go on counting."""
+    first, second = recording(), recording()
+    second['SessionState'][:20], second['SessionState'][20:40] = state, 3
+    data = {name: np.concatenate([values[:end], second[name]]) for name, values in first.items()}
+    data['SessionTick'] = 5000 + np.arange(end + SAMPLES)
+    return data
+
+
+def test_a_race_started_again_is_forecast_from_its_own_laps():
+    # The first attempt drove three laps. Nothing of them is left: the rows are those of the table.
+    whole, rows = replay(started_again(), session=0, hz=HZ)
+    assert [row['index'] for row in rows] == [700 + line for line in CROSSINGS[:-1]]
+    assert whole['finish']['index'] == 700 + 1700 and len(whole['laps']) == 8
+    alone = replay(recording(), session=0, hz=HZ)[1]
+    assert [[row[key] for key in FORECAST if key != 'index'] for row in rows[:1]] == [
+        [row[key] for key in FORECAST if key != 'index'] for row in alone[:1]]
+    for row, expected in zip(rows, alone):
+        for key in ('lap', 'laps_left', 'counted', 'laps_left_real'):
+            assert row[key] == expected[key], key
+        for key in ('fuel', 'remaining', 'used', 'per_lap', 'pace', 'rest', 'error'):
+            assert row[key] == (None if expected[key] is None else near(expected[key])), key

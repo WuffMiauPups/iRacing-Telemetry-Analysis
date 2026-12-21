@@ -11,7 +11,9 @@ import numpy as np
 from telemetry.recordings import read_ibt
 
 RACING = 4       # irsdk_SessionState: the race is under way
+GATHERING = (1, 2)  # irsdk_SessionState: getting in the car, warm-up; no race has begun
 CHECKERED = 0x1  # irsdk_Flags: the chequered flag is shown to the driver
+JUMP = .01       # share of a lap from one sample to the next: at most .0013 driven, at least .013 set by a tow
 NEEDED = ('SessionTick', 'SessionNum', 'SessionState', 'SessionFlags',
           'LapDistPct', 'FuelLevel', 'OnPitRoad')
 
@@ -20,6 +22,13 @@ def green_past_line(before, state, position):
     """Whether the race goes green, from one sample to the next, with the car
     already past the line. Takes single values and arrays."""
     return (before < RACING) & (state == RACING) & (position >= 0) & (position < .5)
+
+
+def left_line(before, position):
+    """Whether the car, from one sample to the next, was away from the line: in
+    the part of the lap where no crossing begins or ends, or moved by a jump, as
+    a tow and lost ticks do it. Takes single values and arrays."""
+    return (position >= .1) & (position <= .9) | (abs((position - before + .5) % 1 - .5) > JUMP)
 
 
 def race(data, session, hz=60):
@@ -34,6 +43,12 @@ def race(data, session, hz=60):
     shorter than the others in that case, and the start says so by `behind`,
     the share of the lap that lay behind the car. Where the change to green is
     not in the recording, the start is the crossing.
+
+    A car that rolls back over the line and crosses it again has driven no lap:
+    a crossing counts only if the car left the line between the point before and it.
+
+    A race that is started again in the same session goes back to getting in the
+    car. Only the last attempt is told, nothing of the ones before.
 
     A line crossing says by `pit` that the car was on pit road at any sample
     since the point before it.
@@ -63,13 +78,21 @@ def race(data, session, hz=60):
     result = {'begin': point(0), 'start': None, 'laps': [], 'finish': None,
               'pit_entry': None, 'end': point(len(tick) - 1)}
     started = np.flatnonzero(beyond | crossed & (state[1:] == RACING)) + 1
+    gathering = np.flatnonzero(inside & np.isin(state, GATHERING))
+    if len(gathering):
+        started = started[started > gathering[-1]]
     if not len(started):
         return result
     result['start'] = point(started[0])
     if beyond[started[0] - 1]:
         result['start']['behind'] = float(position[started[0]])
-    crossings = np.flatnonzero(crossed) + 1
-    later = crossings[crossings > started[0]]
+    left = np.r_[False, left_line(position[:-1], position[1:])]
+    later, last = [], started[0]
+    for index in np.flatnonzero(crossed) + 1:
+        if left[last + 1:index].any():
+            later.append(index)
+            last = index
+    later = np.array(later, dtype=int)
     finished = later[flagged[later]]
     if len(finished):
         later = later[later <= finished[0]]

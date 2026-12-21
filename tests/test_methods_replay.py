@@ -19,7 +19,7 @@ import pytest
 
 from engineer.replay import methods as module
 from engineer.replay.methods import METHODS, compare, estimates, main, report
-from tests.test_fuel_replay import CROSSINGS, HZ, SAMPLES, near, recording
+from tests.test_fuel_replay import CROSSINGS, HZ, SAMPLES, back_over_the_line, near, recording
 
 TANK = [30, 27, 25, 24, 22, 18, 15.5, 13.5, 11.5]
 
@@ -228,3 +228,11 @@ def test_a_lap_with_a_stop_enters_no_method():
     assert table[3]['Mittel']['rest'] == near(32 - 4 * 2)
     # Lap 5 counts again: 4 l.
     assert table[4]['Mittel']['per_lap'] == near(10 / 4)
+
+
+def test_a_line_crossed_twice_enters_no_method():
+    data = {**uneven(), 'LapDistPct': back_over_the_line(850, 1050)['LapDistPct']}
+    table = compare(data, session=0, hz=HZ)[1]
+    # The fuel per lap of the table, lap by lap.
+    assert column(table, 'Mittel', 'per_lap') == [near(v) for v in (3, 2.5, 2, 2, 2.4, 14.5 / 6, 16.5 / 7)]
+    assert column(table, 'Gewichtet', 'per_lap') == [near(v) for v in (3, 2.4, 10 / 6, 10 / 6, 17 / 6, 17.5 / 6, 2.5)]

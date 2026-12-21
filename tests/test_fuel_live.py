@@ -13,7 +13,8 @@ from engineer.strategy.live import (FINISHED, FIXED, LIMIT, NO_DATA, REFUELLED, 
                                     LiveFuel, sample)
 from telemetry.tick_source import BufferRing
 from tests.fake_sim import FakeSim
-from tests.test_fuel_replay import CROSSINGS, FORECAST, HZ, past_the_line, pit_stop, recording
+from tests.test_fuel_replay import (CROSSINGS, FORECAST, HZ, back_over_the_line, past_the_line, pit_stop, recording,
+                                    started_again)
 
 LAYOUT = {'SessionTick': ('i', 1), 'SessionNum': ('i', 1), 'SessionState': ('i', 1),
           'SessionFlags': ('I', 1), 'LapDistPct': ('f', 1), 'FuelLevel': ('f', 1),
@@ -113,6 +114,32 @@ def variants():
     data = past_the_line()
     data['OnPitRoad'][:160] = True
     yield 'green past the line on pit road', data
+    yield 'back over a line', back_over_the_line(850, 1050)
+    yield 'back over the start', back_over_the_line(50, 250)
+    data = back_over_the_line(1500, 1700)
+    data['SessionFlags'][1510:] = 1
+    yield 'the flag before a line is crossed again', data
+    data = back_over_the_line(850, 1050)
+    data['OnPitRoad'][860:865] = True
+    yield 'pit road between two crossings of a line', data
+    data = back_over_the_line(850, 1050)
+    keep = np.ones(len(data['SessionTick']), dtype=bool)
+    keep[871:877] = False
+    yield 'ticks lost as a line is crossed again', {name: values[keep] for name, values in data.items()}
+    data = back_over_the_line(50, 250)
+    data['SessionState'][:55] = 3
+    yield 'back over the line from a start past it', data
+    data = recording()
+    data['LapDistPct'][860], data['LapDistPct'][861:900], data['OnPitRoad'][861:900] = 0, .94, True
+    data['LapDistPct'][900:1050] = np.linspace(.94, 1.9985, 150) % 1
+    yield 'a tow from just past the line to just before it', data
+    data = recording()
+    keep = np.ones(len(data['SessionTick']), dtype=bool)
+    keep[860:1040] = False
+    yield 'a lap lost with its ticks', {name: values[keep] for name, values in data.items()}
+    data = recording()
+    data['SessionState'][300:303] = 0
+    yield 'a state that is not known', data
 
 
 @pytest.mark.parametrize('name, data', variants(), ids=[name for name, _ in variants()])
@@ -153,6 +180,17 @@ def test_the_variants_are_not_all_alike():
     assert lines['a line after the finish without the flag'] == CROSSINGS[:-1]
     # 40 ticks gone before the line at 450, 7 more around the one at 850.
     assert lines['ticks lost, some of them at a line'] == [50, 250, 410, 610, 805, 1003, 1253, 1453]
+    for name in ('back over a line', 'back over the start', 'the flag before a line is crossed again',
+                 'pit road between two crossings of a line', 'a state that is not known'):
+        assert lines[name] == CROSSINGS[:-1], name
+    # .0175 before the line at 870 and .022 past it at 877: 6 ticks gone.
+    assert lines['ticks lost as a line is crossed again'] == [50, 250, 450, 650, 850, 1044, 1294, 1494]
+    assert lines['back over the line from a start past it'] == [55] + CROSSINGS[1:-1]
+    # From .94 at 900 the line is .06 away, .0071 a sample: past it with the 9th.
+    assert lines['a tow from just past the line to just before it'] == [50, 250, 450, 650, 850, 909, 1050, 1300, 1500]
+    assert lines['a lap lost with its ticks'] == [50, 250, 450, 650, 850, 870, 1120, 1320]
+    counted = [row['counted'] for row in live(dict(variants())['pit road between two crossings of a line'])[1]]
+    assert counted == [False, True, True, True, True, False, True, True]
     filled = live(dict(variants())['filled up in lap 4'])[1]
     assert [row['laps_left'] is None for row in filled] == [True] + [False] * 7
     assert [row['counted'] for row in filled] == [False, True, True, True, False, True, True, True]
@@ -303,3 +341,61 @@ def test_a_splash_smaller_than_what_was_burnt_since_the_line_is_filling_up_too(s
     assert notes[line:sample_] == [None] * (sample_ - line)
     assert notes[sample_ + 10:following] == [REFUELLED] * (following - sample_ - 10)
     assert notes[following] is None
+
+
+@pytest.mark.parametrize('end, driven', [(700, 4), (1800, 8), (30, 0)])
+@pytest.mark.parametrize('state', [1, 2])
+def test_a_race_started_again_begins_anew(end, driven, state):
+    # The first attempt ends in lap 4, after its finish or before its start.
+    data = started_again(end, state)
+    engine, notes, seen = LiveFuel(0, HZ), {}, []
+    for n, tick in ticks(data):
+        row = engine.feed(sample(tick), at=n / HZ)
+        seen += [row] if row else []
+        notes[n] = engine.latest(n / HZ)
+    # Each attempt is forecast as the replay does it with what was recorded by then.
+    first = replay({name: values[:end] for name, values in data.items()}, session=0, hz=HZ)[1]
+    whole, again = replay(data, session=0, hz=HZ)
+    assert (len(first), len(again)) == (driven, 8)
+    assert seen == [{key: row[key] for key in FORECAST} for row in first + again]
+    # From getting in the car on there is no forecast, up to the second start.
+    assert notes[end - 1][1] == {700: None, 1800: FINISHED, 30: WAITING}[end]
+    assert {notes[n][1] for n in range(end, end + 50)} == {WAITING} and notes[end + 10][0] is None
+    assert notes[end + 50][0]['lap'] == 0 and notes[end + 1700] == (None, FINISHED)
+    assert engine.points[0] == whole['start']
+
+
+def test_a_race_started_again_after_one_over_a_number_of_laps():
+    data = started_again()
+    data['SessionLapsTotal'][:700] = 20
+    engine, rows = live(data)
+    assert [row['index'] for row in rows] == [700 + line for line in CROSSINGS[:-1]]
+
+
+def test_a_race_started_again_while_the_driver_is_out_of_the_car():
+    # The first attempt ends .949 into a lap. The driver is back 10 samples past the second start, .05 into
+    # the lap: from there to here is no crossing. The race starts for this side at the next line.
+    engine, seen = LiveFuel(0, HZ), []
+    for n, tick in ticks(started_again(640)):
+        row = engine.feed({**sample(tick), 'IsOnTrack': not 640 <= n < 700}, at=n / HZ)
+        seen += [(n, row['lap'])] if row else []
+        if n == 645:
+            assert engine.latest(n / HZ) == (None, WAITING)
+    assert seen == [(50, 0), (250, 1), (450, 2)] + [(640 + line, lap) for lap, line in enumerate(CROSSINGS[1:-1])]
+
+
+def test_getting_in_the_car_in_another_session_leaves_the_race_alone():
+    data = recording()
+    data['SessionNum'][1600:], data['SessionState'][1600:] = 1, 1
+    engine, rows = live(data)
+    assert [row['index'] for row in rows] == CROSSINGS[:-1] and engine.latest(179.9) == (rows[-1], None)
+
+
+def test_the_flag_before_a_line_is_crossed_again_is_not_the_finish():
+    # The line at 1500, the flag from 1510 on, the line again at 1524: there is a lap to go, to 1700.
+    engine, notes = LiveFuel(0, HZ), {}
+    for n, tick in ticks(dict(variants())['the flag before a line is crossed again']):
+        engine.feed(sample(tick), at=n / HZ)
+        row, note = engine.latest(n / HZ)
+        notes[n] = row and row['lap'], note
+    assert notes[1500] == notes[1524] == notes[1699] == (7, None) and notes[1700] == (None, FINISHED)

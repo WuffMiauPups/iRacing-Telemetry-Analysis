@@ -28,7 +28,7 @@ import numpy as np
 import pytest
 
 from engineer.replay import race as module
-from engineer.replay.race import clock, main, race, report
+from engineer.replay.race import clock, left_line, main, race, report
 
 SAMPLES = 600
 CROSSINGS = [30, 70, 100, 220, 340, 460, 560]
@@ -293,3 +293,83 @@ def test_a_crossing_says_whether_pit_road_came_before_it():
     data['OnPitRoad'][230:241] = False
     data['OnPitRoad'][90:101] = True  # up to the start: before the first lap
     assert ['pit' in lap for lap in race(data, session=1)['laps']] == [False, False, False]
+
+
+@pytest.mark.parametrize('before, position, left', [
+    (.0999, .1, True), (.9001, .9, True), (.5, .5, True),    # on the lap
+    (.0998, .0999, False), (.9002, .9001, False),            # within a tenth of the line
+    (.9999, .0001, False), (.0001, .9999, False),            # over it, either way
+    (.03, .0405, True), (.03, .0395, False),                 # a hundredth of the lap at once
+    (.06, .94, True), (.94, .06, True), (.9999, .0201, True)])
+def test_when_the_car_has_left_the_line(before, position, left):
+    assert left_line(before, position) == left
+    assert left_line(np.array([before]), np.array([position])).tolist() == [left]
+
+
+def rolled_back(data, line, ahead=40, behind=30):
+    """The recording with the car going back over the line crossed at sample `line`: `ahead` samples
+    on, back to `behind` samples before the line and on again, a sample of the lap each tick."""
+    way = np.r_[np.arange(line + ahead), np.arange(line + ahead, line - behind, -1), np.arange(line - behind, len(data['SessionTick']))]
+    position = data['LapDistPct'][way]
+    longer = {name: values[np.clip(np.arange(len(way)), None, len(values) - 1)] for name, values in data.items()}
+    return {**longer, 'LapDistPct': position, 'SessionTick': data['SessionTick'][0] + np.arange(len(way))}
+
+
+def test_a_line_crossed_twice_ends_one_lap():
+    # Start at 80, lap 1 at 1080, lap 2 at 2080. Forty samples on and seventy back make the car
+    # cross again at 1080 + 40 + 70 + 30 = 1220 and every later line come 140 samples later.
+    data = rolled_back(grid(.9705, samples=2300), 1080)
+    assert np.flatnonzero((data['LapDistPct'][:-1] > .9) & (data['LapDistPct'][1:] < .1)).tolist() == [79, 1079, 1219, 2219]
+    assert [lap['index'] for lap in race(data, session=0)['laps']] == [1080, 2220]
+    # The same at the start, and after a start past the line: from .0205 the car is back at the line after 21 samples.
+    data = rolled_back(grid(.9705), 80)
+    result = race(data, session=0)
+    assert result['start']['index'] == 80 and [lap['index'] for lap in result['laps']] == [1220]
+    data = grid(.0205)
+    data['LapDistPct'] = (.0205 + np.interp(np.arange(1300), [50, 90, 1299], [0, -.04, 1.169])) % 1
+    result = race(data, session=0)
+    assert result['start']['index'] == 50 and result['start']['behind'] == pytest.approx(.0205)
+    # Back at -.0195 at 90, the line again at 110 and, a thousandth a sample, at 1110.
+    assert [lap['index'] for lap in result['laps']] == [1110]
+
+
+def test_the_flag_between_two_crossings_of_one_line_is_not_the_finish():
+    data = rolled_back(grid(.9705, samples=2300), 1080)
+    data['SessionFlags'][1100:] = 1
+    result = race(data, session=0)
+    assert result['finish']['index'] == 2220 and [lap['index'] for lap in result['laps']] == [1080, 2220]
+
+
+def test_a_race_started_again_in_the_same_session_begins_anew():
+    # The race of the table twice in session 1, the second time from getting in the car on. The first
+    # attempt goes on to its finish or stops in lap 2.
+    second = {name: values[60:] for name, values in recording().items()}
+    second['SessionState'] = np.where(np.arange(540) < 10, 1, second['SessionState'])
+    for end in (600, 300):
+        first = recording(end)
+        first['SessionState'][60:70] = 1
+        data = {name: np.concatenate([values, second[name]]) for name, values in first.items()}
+        data['SessionTick'] = 1000 + np.arange(end + 540)
+        result = race(data, session=1)
+        moved = end - 60
+        assert result['start']['index'] == 100 + moved
+        assert [lap['index'] - moved for lap in result['laps']] == [220, 340, 460]
+        assert result['finish']['index'] == 460 + moved and result['pit_entry']['index'] == 540 + moved
+        # As soon as the car is got into again, nothing is told of the first attempt.
+        again = race({name: values[:end + 1] for name, values in data.items()}, session=1)
+        assert again['start'] is None and again['laps'] == [] and again['finish'] is None
+        assert len(race({name: values[:end] for name, values in data.items()}, session=1)['laps']) == (3 if end == 600 else 1)
+
+
+@pytest.mark.parametrize('state, start', [(0, 100), (1, 220), (2, 220), (3, 100), (5, 100)])
+def test_only_getting_in_the_car_and_the_warm_up_say_that_no_race_has_begun(state, start):
+    data = recording()
+    # Under way again at 170, .58 into the lap: the next line is the one at 220.
+    data['SessionState'][160:170] = state
+    assert race(data, session=1)['start']['index'] == start
+    # In another session they say nothing.
+    data = recording()
+    data['SessionState'][10:20] = state
+    data['SessionNum'][500:] = 2
+    data['SessionState'][510:520] = state
+    assert race(data, session=1)['start']['index'] == 100
