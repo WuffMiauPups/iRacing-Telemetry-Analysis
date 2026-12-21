@@ -104,6 +104,7 @@ def variants():
     data['SessionState'][:50] = 3
     yield 'green on the line', data
     yield 'a stop', pit_stop()
+    yield 'a spin', recording(crossings=[50, 250, 450, 650, 1050, 1300, 1500, 1700])
     for name, begin, stop in (('a start from the pit lane', 0, 100), ('pit road up to a line', 440, 451),
                               ('pit road from a line on', 450, 460), ('pit road just after a line', 451, 452)):
         data = recording()

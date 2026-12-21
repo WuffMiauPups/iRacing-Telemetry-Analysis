@@ -32,9 +32,10 @@ def forecast(points, remaining):
 
     `points` are the start and the line crossings driven so far, `remaining`
     the seconds left on the race clock at the last one. Fuel per lap is the
-    mean over the whole laps that count, the pace is the last of them. The race
-    is taken to end at the first own crossing after the clock has run out, so at
-    least one lap is still to go. It really ends with the leader's crossing,
+    mean over the whole laps that count, the pace is the fastest of the last
+    three of them, so that one slow lap does not take laps off the race. The
+    race is taken to end at the first own crossing after the clock has run out,
+    so at least one lap is still to go. It really ends with the leader's crossing,
     which often takes one lap more: that is what `rest_extra` is for. The time
     of a stop to come is not in it.
 
@@ -57,8 +58,8 @@ def forecast(points, remaining):
                 burnt += begin['fuel'] - after['fuel']
             if not (counted and following):
                 begin = None
-        before, after = [lap for lap, counted in zip(laps, good) if counted][-1]
-        per_lap, pace = burnt / sum(good), after['time'] - before['time']
+        times = [after['time'] - before['time'] for (before, after), counted in zip(laps, good) if counted]
+        per_lap, pace = burnt / sum(good), min(times[-3:])
         laps_left = max(1, math.ceil(remaining / pace))
         result.update(per_lap=per_lap, pace=pace, laps_left=laps_left,
                       rest=now['fuel'] - laps_left * per_lap,

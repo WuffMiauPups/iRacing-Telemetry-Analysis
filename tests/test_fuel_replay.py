@@ -81,9 +81,9 @@ def test_one_forecast_per_crossing_before_the_finish():
         assert (row['rest'], row['rest_extra']) == (near(14), near(12))
         assert (row['error'], row['error_extra']) == (near(.5), near(-1.5))
 
-    # Lap 6: 12.5 l over six laps, the last one of 25 s; 30 s left: 1.2 laps, 2 to go.
+    # Lap 6: 12.5 l over six laps. It took 25 s, the two before it 20 s; 30 s left: 1.5 laps, 2 to go.
     six = rows[6]
-    assert (six['used'], six['per_lap'], six['pace'], six['laps_left']) == (near(2.5), near(12.5 / 6), near(25), 2)
+    assert (six['used'], six['per_lap'], six['pace'], six['laps_left']) == (near(2.5), near(12.5 / 6), near(20), 2)
     assert (six['rest'], six['rest_extra']) == (near(17.5 - 25 / 6), near(17.5 - 37.5 / 6))
     assert six['error'] == near(17.5 - 25 / 6 - 13.5)
     # Lap 7: 14.5 l over seven laps, the last one of 20 s; 10 s left: 1 to go.
@@ -425,9 +425,9 @@ def test_a_shortened_first_lap_counts_as_a_lap_but_not_for_the_means():
     two = rows[2]
     assert (two['used'], two['per_lap'], two['pace'], two['laps_left']) == (near(2), near(2), near(20), 6)
     assert (two['rest'], two['error']) == (near(14), near(.5))
-    # Lap 6: five whole laps, 10.5 l, the last one of 25 s; 30 s on the clock, 2 to go.
+    # Lap 6: five whole laps, 10.5 l, the fastest of the last three of 20 s; 30 s on the clock, 2 to go.
     six = rows[6]
-    assert (six['used'], six['per_lap'], six['pace'], six['laps_left']) == (near(2.5), near(2.1), near(25), 2)
+    assert (six['used'], six['per_lap'], six['pace'], six['laps_left']) == (near(2.5), near(2.1), near(20), 2)
     assert (six['rest'], six['rest_extra']) == (near(13.3), near(11.2))
     assert [row['laps_left_real'] for row in rows] == [8, 7, 6, 5, 4, 3, 2, 1]
     printed = report(whole, rows)
@@ -497,3 +497,29 @@ def test_a_single_sample_on_pit_road_takes_the_lap_out():
     data = recording()
     data['OnPitRoad'][:100] = True
     assert [row['laps_left'] is None for row in replay(data, session=0, hz=HZ)[1]] == [True, True] + [False] * 6
+
+
+@pytest.mark.parametrize('seconds, pace, laps_left', [
+    ([40], 40, 3), ([40, 20], 20, 5),                 # 100 s on the clock
+    ([20, 20, 40], 20, 5), ([20, 40, 40], 20, 5),     # one or two slow laps take none off the race
+    ([20, 40, 40, 40], 40, 3),                        # after the third it is the pace
+    ([18, 22, 23, 24], 22, 5), ([25, 24, 22], 22, 5),
+    ([20, 'pit', 40], 20, 5), ([20, 25, 26, 'pit', 30], 25, 4), ([20, 'rise', 40], 20, 5)])
+def test_the_pace_is_the_fastest_of_the_last_three_laps_that_count(seconds, pace, laps_left):
+    points = [{'index': 0, 'time': 0.0, 'fuel': 50.0}]
+    for lap in seconds:
+        before = points[-1]
+        points.append({'index': before['index'] + 1, 'time': before['time'] + (10 if isinstance(lap, str) else lap),
+                       'fuel': before['fuel'] + (5 if lap == 'rise' else -2)})
+        if lap == 'pit':
+            points[-1]['pit'] = True
+    row = forecast(points, 100.0)
+    assert (row['pace'], row['laps_left'], row['per_lap']) == (near(pace), laps_left, near(2))
+    assert row['rest'] == near(points[-1]['fuel'] - 2 * laps_left)
+
+
+def test_a_spin_does_not_take_laps_off_the_race():
+    # Lap 4 takes 40 s instead of 20: lines at 650 and 1050. The clock shows 55 s: 3 to go, not 2.
+    data = recording(crossings=[50, 250, 450, 650, 1050, 1300, 1500, 1700])
+    row = replay(data, session=0, hz=HZ)[1][4]
+    assert (row['lap'], row['remaining'], row['pace'], row['laps_left'], row['laps_left_real']) == (4, near(55), near(20), 3, 3)
