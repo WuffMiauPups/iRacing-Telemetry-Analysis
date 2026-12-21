@@ -151,3 +151,20 @@ def test_recording_is_read_in_chunks_that_ignore_part_borders(capsys):
     printed = capsys.readouterr().out
     assert 'Ticks: 4 · Slots je Kanal: 3 · leere Slots: 2 · belegte Slots: 1' in printed
     assert 'Keine Kanalaufzeichnung' in printed
+
+
+def test_only_the_per_car_channels_are_loaded(monkeypatch):
+    loaded = set()
+    load = np.lib.npyio.NpzFile.__getitem__
+
+    def spy(part, name):
+        loaded.add(name)
+        return load(part, name)
+
+    with tempfile.TemporaryDirectory(prefix='irtelemetry_') as session_dir:
+        write_archive(session_dir)
+        archive = ChannelArchive.find(session_dir)
+        monkeypatch.setattr(np.lib.npyio.NpzFile, '__getitem__', spy)
+        coverage(archive_chunks(archive, size=3))
+    # SessionTime gives the length of the recording; Speed is not needed.
+    assert loaded == {'SessionTime', 'CarIdxLapDistPct', 'CarIdxGear'}

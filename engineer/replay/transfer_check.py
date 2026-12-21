@@ -1,5 +1,6 @@
 """Event-disjoint, chronological transfer check for next clean lap fuel and time."""
 import json
+import sys
 from pathlib import Path
 from collections import Counter
 import numpy as np
@@ -63,12 +64,18 @@ def validate(items):
 
 
 def main():
-    OUT.mkdir(exist_ok=True,parents=True)
     root = Path.home()/'Documents/iRacing/telemetry'
-    catalog = {r['name']:r for r in map(json.loads,Path('docs/auto/evidence/run36_katalog.jsonl').read_text(encoding='utf8').splitlines()) if r['kind']=='ibt'}
+    listing = Path('docs/auto/evidence/run36_katalog.jsonl')
+    paths = sorted(root.glob('*.ibt'))
+    missing = [name for name,found in ((listing.as_posix(),listing.is_file()),
+                                       ('Documents/iRacing/telemetry/*.ibt',paths),
+                                       ('race_logs',Path('race_logs').is_dir())) if not found]
+    if missing:
+        sys.exit(f"Lokal fehlt: {', '.join(missing)}.")
+    OUT.mkdir(exist_ok=True,parents=True)
+    catalog = {r['name']:r for r in map(json.loads,listing.read_text(encoding='utf8').splitlines()) if r['kind']=='ibt'}
     counts = Counter()
     items = []
-    paths = sorted(root.glob('*.ibt'))
     seen = set()
     for path in paths:
         try:

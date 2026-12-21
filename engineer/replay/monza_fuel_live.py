@@ -1,16 +1,22 @@
 """Passive Monza next-lap fuel experiment on CPU. No driving or pit commands."""
-import sys, time, json, traceback
+import sys, time, json, traceback, importlib.util
 from pathlib import Path
 import numpy as np
 import irsdk
 from telemetry.tick_source import TickReader
 root=Path(__file__).resolve().parents[2]/'AI_Development'
 out=root/'LS06'/sys.argv[1]
+sys.path.append(str(root/'Benchmark/packages'))
+missing=[name for name in ('cuda_results/scaling.npz','cuda_results/2_42.pt') if not (root/name).is_file()]
+if importlib.util.find_spec('torch') is None:
+    missing.insert(0,'Benchmark/packages (torch)')
+if missing:
+    sys.exit(f"Lokal fehlt in AI_Development: {', '.join(missing)}.")
+out.mkdir(parents=True,exist_ok=True)
 state={}
 reader=TickReader()
 ir=irsdk.IRSDK()
 try:
-    sys.path.append(str(root/'Benchmark/packages'))
     import torch
     from torch import nn
     torch.set_num_threads(1)

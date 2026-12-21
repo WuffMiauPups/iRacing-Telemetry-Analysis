@@ -91,8 +91,7 @@ def archive_chunks(archive, size=CHUNK_TICKS):
 
     def chunks():
         for start in range(0, total, size):
-            window = archive.window(start, min(start + size, total))
-            yield {name: window[name] for name in names}
+            yield archive.window(start, min(start + size, total), names)
     return chunks
 
 
