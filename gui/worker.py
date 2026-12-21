@@ -80,6 +80,8 @@ class TelemetryWorker(QObject):
         self.session = None
         self.track_mapper = None
         self.recorder = None
+        self._shadow = None
+        self._display = None
         self.data_logger = None
         self.advisor = None
         # Reserve in litres and whether refuelling is allowed (None: not known).
@@ -109,7 +111,15 @@ class TelemetryWorker(QObject):
         except Exception as e:
             print(f"[worker] Loop aborted: {e}")
         finally:
-            self._shutdown()
+            try:
+                self._shutdown()
+            finally:
+                if self._display is not None:
+                    self._display.close()
+                if self._shadow is not None:
+                    error = self._shadow.close()
+                    if error:
+                        print(f'[worker] strategy log incomplete: {error}')
 
     def stop(self):
         self._stop = True
@@ -142,6 +152,15 @@ class TelemetryWorker(QObject):
                             self._track_name, self._session_type)
         self.recorder = SessionRecorder(self._session_dir, self.track_mapper)
         self._watch_fuel()
+        if os.environ.get('IRACING_STRATEGY_SHADOW') == '1':
+            try:
+                from engineer.strategy.shadow import Shadow
+                target = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                      'AI_Development', 'LS06', os.path.basename(self._session_dir))
+                self._shadow = Shadow(target, hz=config.SAMPLE_HZ)
+                self.recorder.listeners.append(self._shadow.take)
+            except Exception as exc:
+                print(f'[worker] strategy measurement unavailable: {exc}')
         self.conn.start_reader()
         self.data_logger = self.recorder.logger
         self._track_key = _track_key
@@ -239,11 +258,42 @@ class TelemetryWorker(QObject):
                 self._last_session_refresh = now
                 # Session type can change between sessions (Practice→Qual→Race)
                 self._session_type = _detect_session_type(self.conn)
+                self._sync_display()
 
             snap = self._build_snapshot(on_track, player_idx)
             self.snapshot.emit(snap)
 
             time.sleep(config.TICK_RATE)
+
+    def _sync_display(self):
+        # Only the supported race gets the secondary, bounded consumer.
+        try:
+            number = self.conn.get('SessionNum')
+            race = self._session_type == 'Race' and number is not None
+            track = (self.conn.weekend_info or {}).get('TrackName')
+            info = self.conn.driver_info or {}
+            drivers = info.get('Drivers') or []
+            car = next((d.get('CarScreenName') for d in drivers
+                        if d.get('CarIdx') == info.get('DriverCarIdx')), None)
+            numbers = {d['CarIdx']:str(d['CarNumber']) for d in drivers if 'CarNumber' in d}
+            if self._display is not None:
+                # Session data that cannot be read for a moment says nothing;
+                # the type is then the fallback of _detect_session_type.
+                if (self._session_type in ('Race', 'Session') and self._display.session == number
+                        and track in (None, 'monza full') and car in (None, 'Ferrari 296 GT3')):
+                    if numbers:
+                        self._display.engine.numbers = numbers
+                    return
+                self.recorder.listeners.remove(self._display.take)
+                self._display.close()
+                self._display = None
+            if not race or track != 'monza full' or car != 'Ferrari 296 GT3':
+                return
+            from engineer.strategy.driver import Driver, LiveDriver
+            self._display = LiveDriver(Driver(track,car,numbers,config.SAMPLE_HZ),number)
+            self.recorder.listeners.append(self._display.take)
+        except Exception as exc:
+            print(f'[worker] Strategy display unavailable: {exc}')
 
     def _record_ticks(self):
         self.recorder.process(self.conn, gap_ahead=self._cached_gap_ahead,
@@ -293,6 +343,7 @@ class TelemetryWorker(QObject):
             'track_pb': self._track_pb,
             'track_name': self._track_name,
             'fuel_plan': self._fuel_plan(),
+            'strategy': self._display.current() if self._display is not None else None,
             'lost_ticks': self.conn.reader.lost
             if getattr(self.conn, 'reader', None) is not None else 0,
             'car_status': {

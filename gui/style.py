@@ -86,7 +86,7 @@ class Shell(QWidget):
         for i in range(tabs.count()):
             name = tabs.tabText(i)
             btn = QPushButton({"Analyze":"Analyse","Compare":"Vergleich"}.get(name,name),objectName="nav")
-            key = {"Analyze":"analyze","Compare":"compare","Live":"live","Data Center":"data"}[name]
+            key = {"Analyze":"analyze","Compare":"compare","Live":"live","Data Center":"data","Strategie":"sliders"}[name]
             btn.setIconSize(QSize(18,18))
             btn.setCheckable(True)
             btn.setAutoExclusive(True)

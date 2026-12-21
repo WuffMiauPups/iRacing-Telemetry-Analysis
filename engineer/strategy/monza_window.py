@@ -1,0 +1,240 @@
+"""Passive Monza full experiments. All IDs are CarIdx, all time units seconds."""
+from collections import defaultdict, deque
+from statistics import median
+import math
+
+import numpy as np
+
+from engineer.strategy.rejoin import through
+
+# Monza full: observed pit status edge near .9824. Require the whole
+# .978-.990 decision zone to be observed for a negative label.
+ISSUE = .75
+BEGIN, END = .978, .990
+
+
+class Entries:
+    """One forecast per opponent lap, labelled only after observing the gate."""
+
+    def __init__(self):
+        self.previous = None
+        self.key = None
+        self.clear = set()
+        self.pending = {}
+        self.visits = defaultdict(list)
+        self.outcomes = []
+        self.prior = deque(maxlen=2000)
+        self.published = set()
+        self.decided = set()
+        self.events = []
+        self.tick = None
+        self.estimates = {}
+
+    def rates(self, car, cls, lap):
+        # Shrink the recent field rate toward all earlier decisions of this
+        # class. No prior event, clock, race length or competitor fuel assumed.
+        key = (car,cls,lap)
+        if key in self.estimates:
+            return dict(self.estimates[key])
+        stopped = bool(self.visits.get(car))
+        all_count = hits = recent = recent_hits = 0
+        for group, number, was_in, outcome in self.prior:
+            if group != cls:
+                continue
+            all_count += 1
+            hits += outcome
+            if lap-2 <= number <= lap and was_in == stopped:
+                recent += 1
+                recent_hits += outcome
+        base = (hits+1)/(all_count+10)
+        self.estimates[key] = dict(base=base, recent=(recent_hits+5*base)/(recent+5),
+                                   support=recent, prior_stop=stopped)
+        return dict(self.estimates[key])
+
+    def close(self):
+        for rec in self.pending.values():
+            self.outcomes.append(dict(rec, label=None, resolved=None))
+        self.pending.clear()
+
+    def feed(self, row):
+        tick = int(row['SessionTick'])
+        own = int(row['PlayerCarIdx'])
+        x = np.asarray(row['CarIdxLapDistPct'])
+        key = (int(row['SessionNum']), own, len(x))
+        if self.key != key or tick < self.tick:
+            self.close()
+            self.previous = None
+            self.prior.clear()
+            self.estimates.clear()
+            self.visits.clear()
+            self.clear.clear()
+            self.decided.clear()
+            self.published.clear()
+            self.tick = None
+            self.key = key
+        if self.tick == tick:
+            return []
+        consecutive = self.tick is not None and tick == self.tick+1
+        self.tick = tick
+        if int(row['SessionState']) != 4:
+            self.close()
+            self.previous = None
+            self.clear.clear()
+            return []
+        pit = np.asarray(row['CarIdxOnPitRoad'],dtype=bool)
+        n = np.asarray(row['CarIdxLapCompleted'])
+        cls = np.asarray(row['CarIdxClass'])
+        surface = np.asarray(row['CarIdxTrackSurface'])
+        visible = (x >= 0) & (x <= 1) & (n >= 0) & (cls >= 0) & (surface >= 0)
+        if 0 <= own < len(x):
+            visible[own] = False
+        previous = self.previous
+        self.previous = x.copy(), n.copy(), pit.copy(), visible.copy()
+        if previous is None or not consecutive:
+            self.clear.clear()
+            return []
+        old, laps, inside, seen = previous
+        continuous = visible & seen & (n == laps) & (x >= old) & (x-old < .01)
+        road = continuous & ~inside & ~pit & (surface == 3)
+        self.clear = {i for i in self.clear if road[i]}
+        self.clear.update(np.flatnonzero(road & (old < BEGIN) & (x >= BEGIN)).tolist())
+        emitted = []
+        # Issue before resolving any other car on this tick.
+        for car in np.flatnonzero(road & (old < ISSUE) & (x >= ISSUE)).tolist():
+            lap = int(n[car])+1
+            index = car, lap
+            if index in self.published:
+                continue
+            self.published.add(index)
+            rec = dict(session=key[0], tick=tick, car=car, lap=lap,
+                       **self.rates(car,int(cls[car]),lap))
+            self.pending[index] = rec
+            emitted.append(dict(rec, kind='forecast'))
+        entry = continuous & ~inside & pit & (x >= BEGIN) & (x <= END)
+        passed = road & (old < END) & (x >= END)
+        for car in np.flatnonzero(entry | passed).tolist():
+            lap = int(n[car])+1
+            index = car, lap
+            if index in self.decided or not entry[car] and car not in self.clear:
+                continue
+            self.decided.add(index)
+            self.clear.discard(car)
+            positive = bool(entry[car])
+            self.estimates.clear()
+            self.prior.append((int(cls[car]),lap,bool(self.visits.get(car)),positive))
+            if positive:
+                self.visits[car].append((lap,tick))
+            event = dict(session=key[0], car=car, lap=lap, tick=tick, entry=positive)
+            self.events.append(event)
+            emitted.append(dict(event,kind='gate'))
+            if index in self.pending:
+                self.outcomes.append(dict(self.pending.pop(index),label=positive,resolved=tick))
+        return emitted
+
+
+def watch(rows, entries, write):
+    for row in rows:
+        for record in entries.feed(row):
+            write(record)
+        yield row
+    entries.close()
+
+
+def window(traffic, blind, entries, option, entry, service_spread=6., pace_spread=.03):
+    """Compare through-driving and one equal-service stop on a common clock.
+
+    A road passage is possible on ANY lap, including a lapped car. Conditional
+    bounds do not certify an empty track or modify the original clearance.
+    """
+    if not option:
+        return None
+    own = traffic.own
+    profile = traffic.sectors[own]
+    lap = float(profile.sum())
+    if not 0 < lap < math.inf or not np.all(profile > 0):
+        return None
+    share = option['place'] % 1
+    horizon = option['seconds']
+    margin = option['clear']
+    unknown = {int(i) for i in option['unknown']} | blind.ranked | set(blind.last)
+    unknown.discard(own)
+    if not 0 <= pace_spread < 1 or not 0 <= service_spread < math.inf or not 0 <= horizon < math.inf:
+        raise ValueError('invalid scenario limits')
+    choices = []
+    remaining = {}
+    outside = []
+    for car in sorted(unknown):
+        if car not in blind.last:
+            remaining[car] = 'never_seen'
+            continue
+        stamp, at, group, road = blind.last[car]
+        age = traffic.now-stamp
+        confirmed = entries.visits.get(car)
+        pit_age = (traffic.tick-confirmed[-1][1])/traffic.hz if confirmed else None
+        in_lane = (not road and pit_age is not None and 0 <= pit_age <= 60 and
+                   stamp >= confirmed[-1][1]/traffic.hz and math.isfinite(at)
+                   and (at%1 >= BEGIN or at%1 < share))
+        if (not road and not in_lane) or not math.isfinite(at) or age > 30 or group != traffic.classes[own]:
+            remaining[car] = ('different_class' if group != traffic.classes[own] else
+                              'stale' if age > 30 else 'not_driving')
+            continue
+        # Exclude an observed in-lap, out-lap and first full warm-up lap.
+        times = [s for number,s in blind.times.get(car,{}).items()
+                 if .94*lap <= s <= 1.06*lap and not any(
+                     0 <= number-pit_lap <= 2 for pit_lap,_ in (confirmed or ()))][-3:]
+        pace = median(times) if len(times)>=2 else lap
+        if in_lane:
+            age = pit_age
+            at = confirmed[-1][0]-1+.9824
+        first = at + (share-at)%1
+        gate = at if in_lane or entry <= at%1 <= END else at + (entry-at)%1
+        duration = through(profile,at,first)*pace/lap
+        best = {}
+        # Smallest conflict distance per branch, including neighbouring laps.
+        extra = 0
+        while duration*(1-pace_spread) <= age+horizon+margin+lap:
+            for stop in (False,True):
+                if in_lane and not stop:
+                    continue
+                if stop and first+extra < gate:
+                    continue
+                delta = duration-age-horizon+(option['loss'] if stop else 0.)
+                spread = duration*pace_spread+(service_spread if stop else 0.)
+                edge = abs(delta)-spread
+                if stop not in best or edge < best[stop]['edge_s']:
+                    best[stop] = dict(delta_s=delta,edge_s=edge,half_s=spread,
+                                      target=int(first+extra), conflict=edge<=margin)
+            extra += 1
+            duration += pace
+        if not any(v['conflict'] for v in best.values()):
+            outside.append(car)
+        estimate = entries.rates(car,group,int(at)+1)
+        choices.append(dict(car=car,entry_rate=estimate['recent'],support=estimate['support'],age_s=age,pace_s=pace,personal=len(times)>=2,
+                            prior_entries=len(entries.visits.get(car,[])),in_lane=in_lane,
+                            stay=best.get(False),stop=best.get(True)))
+    return dict(choices=choices,unresolved=remaining,outside=outside,shortlist=shortlist(choices),
+                risk=[c['car'] for c in choices if c['car'] not in outside],
+                horizon_s=horizon,place=option['place'], clearance=None)
+
+
+def shortlist(choices):
+    """Attention order only, never a probability or permission to merge."""
+    def proximity(branch):
+        if not branch:
+            return 0.
+        return 1/(1+(branch['delta_s']/2)**2)
+    ranks = []
+    for c in choices:
+        stay = proximity(c['stay'])
+        stop = proximity(c['stop'])
+        weight = 1. if c['in_lane'] else c['entry_rate']
+        ranks.append((c['car'],stop if c['in_lane'] else stay,max(stay,stop),
+                      (1-weight)*stay + weight*stop))
+    return {key:[v[0] for v in sorted(ranks,key=lambda x:-x[j])[:3]]
+            for j,key in enumerate(('stay','either','weighted'),1)}
+
+
+def project(traffic, blind, entries, plans, entry):
+    """Same decision time and opponent history for every stop alternative."""
+    return {point:[window(traffic,blind,entries,variants[1],entry) for variants in branches]
+            for point,branches in plans.items()}
