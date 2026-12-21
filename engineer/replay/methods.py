@@ -48,7 +48,7 @@ def compare(data, session, hz=60, density=None):
     whole, rows = replay(data, session, hz)
     used, table = [], []
     for row in rows:
-        if row['used'] is not None:
+        if row['counted']:
             used.append(row['used'])
         if row['laps_left'] is None:
             continue

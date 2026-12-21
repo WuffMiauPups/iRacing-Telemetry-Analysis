@@ -21,25 +21,44 @@ def whole_laps(points):
     return points[1:] if 'behind' in points[0] else points
 
 
+def counts(before, after):
+    """Whether the lap between two points tells the fuel and the time of a lap:
+    not one with pit road in it, nor one over which the tank did not fall."""
+    return not after.get('pit') and before['fuel'] > after['fuel']
+
+
 def forecast(points, remaining):
     """The fuel left at the finish, judged at the last of `points`.
 
     `points` are the start and the line crossings driven so far, `remaining`
-    the seconds left on the race clock at the last one. Fuel per lap and pace
-    are the means over the whole laps driven. The race ends at the first crossing
-    after the clock has run out, so at least one lap is still to go.
+    the seconds left on the race clock at the last one. Fuel per lap is the
+    mean over the whole laps that count, the pace is the last of them. The race
+    is taken to end at the first own crossing after the clock has run out, so at
+    least one lap is still to go. It really ends with the leader's crossing,
+    which often takes one lap more: that is what `rest_extra` is for. The time
+    of a stop to come is not in it.
 
-    Without a whole lap, or once the tank has risen from one end of such a lap
-    to the other, the forecast is unknown.
+    Without a lap that counts the forecast is unknown. `counted` says whether
+    the last lap does.
     """
     now, driven = points[-1], whole_laps(points)
-    used = [before['fuel'] - after['fuel'] for before, after in zip(driven, driven[1:])]
+    laps = list(zip(driven, driven[1:]))
+    good = [counts(before, after) for before, after in laps]
     result = {'lap': len(points) - 1, 'index': now['index'], 'fuel': now['fuel'], 'remaining': remaining,
-              'used': used[-1] if used else None, 'per_lap': None, 'pace': None,
+              'used': laps[-1][0]['fuel'] - now['fuel'] if laps else None, 'counted': bool(good and good[-1]),
+              'per_lap': None, 'pace': None,
               'laps_left': None, 'rest': None, 'rest_extra': None}
-    if used and min(used) > 0:
-        per_lap = (driven[0]['fuel'] - now['fuel']) / len(used)
-        pace = (now['time'] - driven[0]['time']) / len(used)
+    if any(good):
+        # Laps that follow each other are taken from end to end.
+        burnt, begin = 0.0, None
+        for (before, after), counted, following in zip(laps, good, good[1:] + [False]):
+            begin = before if begin is None else begin
+            if counted and not following:
+                burnt += begin['fuel'] - after['fuel']
+            if not (counted and following):
+                begin = None
+        before, after = [lap for lap, counted in zip(laps, good) if counted][-1]
+        per_lap, pace = burnt / sum(good), after['time'] - before['time']
         laps_left = max(1, math.ceil(remaining / pace))
         result.update(per_lap=per_lap, pace=pace, laps_left=laps_left,
                       rest=now['fuel'] - laps_left * per_lap,
@@ -162,6 +181,8 @@ def report(whole, rows):
     ]
     if whole['start'] and 'behind' in whole['start']:
         lines.insert(4, 'Runde 1 begann hinter der Linie; sie zählt als Runde, aber nicht zum Mittel.')
+    if any(row['used'] is not None and not row['counted'] for row in rows):
+        lines.insert(4, 'Runden mit Boxengasse oder ohne sinkenden Tank zählen nicht zum Mittel.')
     for row in rows:
         lines.append(
             f"{row['lap']:>5}{row['fuel']:>9.3f}{cell(row['used'], 8)}{cell(row['per_lap'], 8)}"

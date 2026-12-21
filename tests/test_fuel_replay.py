@@ -33,7 +33,7 @@ from engineer.replay.fuel import decision, forecast, main, one_lap_more, replay,
 HZ = 10
 SAMPLES = 1800
 CROSSINGS = [50, 250, 450, 650, 850, 1050, 1300, 1500, 1700]
-FORECAST = ('lap', 'index', 'fuel', 'remaining', 'used', 'per_lap', 'pace', 'laps_left', 'rest', 'rest_extra')
+FORECAST = ('lap', 'index', 'fuel', 'remaining', 'used', 'counted', 'per_lap', 'pace', 'laps_left', 'rest', 'rest_extra')
 
 
 def recording(crossings=CROSSINGS, tank=30.0):
@@ -81,14 +81,14 @@ def test_one_forecast_per_crossing_before_the_finish():
         assert (row['rest'], row['rest_extra']) == (near(14), near(12))
         assert (row['error'], row['error_extra']) == (near(.5), near(-1.5))
 
-    # Lap 6: 125 s and 12.5 l over six laps, 30 s left: 1.44 laps, 2 to go.
+    # Lap 6: 12.5 l over six laps, the last one of 25 s; 30 s left: 1.2 laps, 2 to go.
     six = rows[6]
-    assert (six['used'], six['per_lap'], six['pace'], six['laps_left']) == (near(2.5), near(12.5 / 6), near(125 / 6), 2)
+    assert (six['used'], six['per_lap'], six['pace'], six['laps_left']) == (near(2.5), near(12.5 / 6), near(25), 2)
     assert (six['rest'], six['rest_extra']) == (near(17.5 - 25 / 6), near(17.5 - 37.5 / 6))
     assert six['error'] == near(17.5 - 25 / 6 - 13.5)
-    # Lap 7: 145 s and 14.5 l over seven laps, 10 s left: 1 to go.
+    # Lap 7: 14.5 l over seven laps, the last one of 20 s; 10 s left: 1 to go.
     seven = rows[7]
-    assert (seven['per_lap'], seven['pace'], seven['laps_left']) == (near(14.5 / 7), near(145 / 7), 1)
+    assert (seven['per_lap'], seven['pace'], seven['laps_left']) == (near(14.5 / 7), near(20), 1)
     assert (seven['rest'], seven['rest_extra']) == (near(15.5 - 14.5 / 7), near(15.5 - 29 / 7))
 
     assert [row['laps_left_real'] for row in rows] == [8, 7, 6, 5, 4, 3, 2, 1]
@@ -174,22 +174,27 @@ def test_not_enough_shown_wrongly_is_counted_when_the_car_finishes():
     assert 'Rundenzahl daneben: 0' in printed
 
 
-def test_a_tank_that_rises_makes_the_forecast_unknown():
+def test_a_lap_over_which_the_tank_rises_is_left_out():
     # Simulated: 10 l are added at sample 1100, in lap 6.
     data = recording()
     data['FuelLevel'][1100:] += 10
     whole, rows = replay(data, session=0, hz=HZ)
     # Up to lap 5 nothing has happened yet, the forecast stands as before.
     assert rows[5]['rest'] == near(14)
-    # From lap 6 on the tank is fuller than a lap earlier: no forecast.
-    assert rows[6]['used'] == near(-7.5)
-    assert [rows[6][key] for key in ('per_lap', 'laps_left', 'rest', 'rest_extra')] == [None] * 4
-    assert rows[7]['rest'] is None
+    # Lap 6 does not count: 27.5 l, still 2 l and 20 s a lap, 30 s left: 2 to go.
+    assert (rows[6]['used'], rows[6]['counted'], rows[5]['counted']) == (near(-7.5), False, True)
+    assert (rows[6]['per_lap'], rows[6]['pace'], rows[6]['laps_left']) == (near(2), near(20), 2)
+    assert (rows[6]['rest'], rows[6]['rest_extra']) == (near(23.5), near(21.5))
+    # Lap 7 counts again: 25.5 l, 1 to go. The finish has 23.5 l.
+    assert (rows[7]['counted'], rows[7]['per_lap'], rows[7]['rest']) == (True, near(2), near(23.5))
+    assert [row['error'] for row in rows[6:]] == [near(0), near(0)]
     # Whether the earlier forecasts would have held cannot be told any more.
     assert all(row['lasted'] is None and row['error'] is None for row in rows[:6])
     printed = report(whole, rows)
-    assert 'Prognosen: 8, davon gegen den Ausgang beurteilbar: 0' in printed
-    assert '„reicht“ fälschlich: 0\n' in printed
+    assert 'Prognosen: 8, davon gegen den Ausgang beurteilbar: 2' in printed
+    assert '„reicht“ fälschlich: 0 (zwangsläufig' in printed
+    assert '\nRunden mit Boxengasse oder ohne sinkenden Tank zählen nicht zum Mittel.\n\nRunde ' in printed
+    assert 'zählen nicht zum Mittel' not in report(*replay(recording(), session=0, hz=HZ))
 
 
 def test_a_small_top_up_leaves_only_the_later_forecasts_to_judge():
@@ -219,12 +224,10 @@ def test_wrong_number_of_laps_is_counted():
     assert len(whole['laps']) == 8
     # After lap 1: 125 s on the clock, 30 s a lap: 4.17 laps, 5 to go. Really 7.
     assert (rows[1]['laps_left'], rows[1]['laps_left_real']) == (5, 7)
-    # After lap 2: 105 s, 25 s a lap: 4.2 laps, 5 to go. Really 6.
-    assert (rows[2]['laps_left'], rows[2]['laps_left_real']) == (5, 6)
-    # Laps 3 to 7: 85, 65, 45, 25, 5 s at 23.33, 22.5, 22, 21.67, 21.43 s a
-    # lap: 4, 3, 3, 2, 1 to go against 5, 4, 3, 2, 1.
-    assert [row['laps_left'] for row in rows[3:]] == [4, 3, 3, 2, 1]
-    assert 'Rundenzahl daneben: 4' in report(whole, rows)
+    # From lap 2 on the last lap took 20 s. 105, 85, 65, 45, 25, 5 s on the
+    # clock: 6, 5, 4, 3, 2, 1 to go, as it really was.
+    assert [row['laps_left'] for row in rows[2:]] == [row['laps_left_real'] for row in rows[2:]] == [6, 5, 4, 3, 2, 1]
+    assert 'Rundenzahl daneben: 1\n' in report(whole, rows)
 
 
 def test_lap_from_which_the_answer_stays():
@@ -295,14 +298,19 @@ def test_answer_that_turns_during_the_race():
 
 
 def test_no_answer_without_a_forecast_or_a_clean_race():
-    # Simulated top-up of 10 l in lap 6: no forecast from then on.
+    # Simulated: pit road in every lap, so there is none to go by.
     data = recording()
-    data['FuelLevel'][1100:] += 10
+    data['OnPitRoad'][::100] = True
     printed = report(*replay(data, session=0, hz=HZ))
     assert 'Aussage „reicht“: keine\n' in printed
     assert 'Aussage „reicht mit einer Runde mehr“: keine\n' in printed
+    assert 'sein Fehler' not in printed
+    # Simulated top-up of 10 l in lap 6: nobody knows what a lap more would have left.
+    data = recording()
+    data['FuelLevel'][1100:] += 10
+    printed = report(*replay(data, session=0, hz=HZ))
+    assert 'Aussage „reicht“: zuletzt ja, unverändert seit Runde 1\n' in printed
     assert 'Eine Runde mehr: nicht beurteilbar' in printed
-    assert 'sein Fehler' not in printed  # no error is known after a top-up
     # Simulated empty tank, no finish.
     data = recording(crossings=CROSSINGS[:7])
     data['FuelLevel'][1400:] = 0
@@ -417,9 +425,9 @@ def test_a_shortened_first_lap_counts_as_a_lap_but_not_for_the_means():
     two = rows[2]
     assert (two['used'], two['per_lap'], two['pace'], two['laps_left']) == (near(2), near(2), near(20), 6)
     assert (two['rest'], two['error']) == (near(14), near(.5))
-    # Lap 6: five whole laps, 10.5 l and 105 s; 30 s on the clock, 2 to go.
+    # Lap 6: five whole laps, 10.5 l, the last one of 25 s; 30 s on the clock, 2 to go.
     six = rows[6]
-    assert (six['used'], six['per_lap'], six['pace'], six['laps_left']) == (near(2.5), near(2.1), near(21), 2)
+    assert (six['used'], six['per_lap'], six['pace'], six['laps_left']) == (near(2.5), near(2.1), near(25), 2)
     assert (six['rest'], six['rest_extra']) == (near(13.3), near(11.2))
     assert [row['laps_left_real'] for row in rows] == [8, 7, 6, 5, 4, 3, 2, 1]
     printed = report(whole, rows)
@@ -450,3 +458,42 @@ def test_one_lap_more_is_a_whole_lap():
     assert whole['finish']['index'] == 250 and len(rows) == 1 and rows[0]['lasted'] is True
     assert one_lap_more(whole, rows) is None
     assert 'Eine Runde mehr: nicht beurteilbar' in report(whole, rows)
+
+
+def pit_stop():
+    """The race of the table with a stop made up: pit road from 1000 to 1150,
+    so in laps 5 and 6, a litre more burnt on the way in and 10 l filled up at
+    1100. Lap 7 burns a litre more too. Tank at the lines from lap 4 on: 22,
+    19, 26.5, 23.5 and at the finish 21.5 l."""
+    data = recording()
+    data['OnPitRoad'][1000:1150] = True
+    for sample, litres in ((1000, -1), (1100, 10), (1400, -1)):
+        data['FuelLevel'][sample:] += litres
+    return data
+
+
+def test_the_forecast_goes_on_after_a_stop():
+    whole, rows = replay(pit_stop(), session=0, hz=HZ)
+    assert [row['counted'] for row in rows] == [False, True, True, True, True, False, False, True]
+    assert [row['used'] for row in rows[4:]] == [near(2), near(3), near(-7.5), near(3)]
+    # Laps 5 and 6: 2 l and 20 s a lap as in laps 1 to 4. 55 s left: 3 to go; 30 s left: 2 to go.
+    assert [(row['per_lap'], row['pace'], row['laps_left']) for row in rows[5:7]] == [
+        (near(2), near(20), 3), (near(2), near(20), 2)]
+    assert [row['rest'] for row in rows[5:7]] == [near(19 - 6), near(26.5 - 4)]
+    # Lap 7: 8 l in laps 1 to 4 and 3 l now, five laps in all.
+    assert (rows[7]['per_lap'], rows[7]['laps_left'], rows[7]['rest']) == (near(2.2), 1, near(23.5 - 2.2))
+    # What was forecast before the stop cannot be held against the finish, the rest can.
+    assert [row['error'] for row in rows[:6]] == [None] * 6
+    assert [row['error'] for row in rows[6:]] == [near(1), near(-.2)]
+
+
+def test_a_single_sample_on_pit_road_takes_the_lap_out():
+    for sample, laps in ((250, [1]), (251, [2]), (450, [2])):
+        data = recording()
+        data['OnPitRoad'][sample] = True
+        rows = replay(data, session=0, hz=HZ)[1]
+        assert [row['lap'] for row in rows[1:] if not row['counted']] == laps, sample
+    # A start from the pit lane: lap 1 gives no forecast, lap 2 does.
+    data = recording()
+    data['OnPitRoad'][:100] = True
+    assert [row['laps_left'] is None for row in replay(data, session=0, hz=HZ)[1]] == [True, True] + [False] * 6

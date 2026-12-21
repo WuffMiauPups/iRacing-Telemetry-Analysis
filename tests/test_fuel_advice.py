@@ -14,7 +14,7 @@ from engineer.replay.fuel import replay
 from engineer.strategy import live as live_module
 from engineer.strategy.advice import FIELDS, NO_LAP, NO_RACE, NO_WHOLE_LAP, NOT_FALLING, Advisor
 from engineer.strategy.fuel import plan
-from engineer.strategy.live import FINISHED, LIMIT, NO_DATA, STALE, WAITING
+from engineer.strategy.live import FINISHED, LIMIT, NO_DATA, REFUELLED, STALE, WAITING
 from gui.worker import TelemetryWorker
 from telemetry.channel_archive import ChannelArchive
 from telemetry.recorder import SessionRecorder
@@ -135,9 +135,14 @@ def test_no_plan_without_a_forecast():
     # At the start there is a tank, but nothing driven to go by.
     assert shown(fed(recording(), upto=60).advice(6.0)) == {'note': NO_LAP, 'lap': 0, 'fuel': 30.0}
     data = recording()
-    data['FuelLevel'][700:] += 9
-    assert shown(fed(data, upto=900).advice(90.0)) == {
-        'note': NOT_FALLING, 'lap': 4, 'fuel': pytest.approx(31.0, abs=1e-4)}
+    data['FuelLevel'][:] = 30
+    assert shown(fed(data, upto=900).advice(90.0)) == {'note': NOT_FALLING, 'lap': 4, 'fuel': 30.0}
+    # A start from the pit lane: lap 1 is none to go by, lap 2 is.
+    data = recording()
+    data['OnPitRoad'][:100] = True
+    assert shown(fed(data, upto=300).advice(30.0)) == {
+        'note': NO_WHOLE_LAP, 'lap': 1, 'fuel': pytest.approx(28.0, abs=1e-4)}
+    assert fed(data, upto=500).advice(50.0)['plan'] is not None
     # Old data: nothing but the note, whatever was there before.
     advisor = fed(recording(), upto=300)
     assert advisor.advice(30.0 + LIMIT)['plan'] is not None
@@ -281,7 +286,10 @@ def test_a_shortened_first_lap_is_not_taken_for_a_tank_that_rose():
     advice = fed(past_the_line(), upto=500).advice(50.0, 30.0, 0.0, True)
     assert (advice['note'], advice['lap'], advice['laps_left']) == (None, 2, 6)
     assert advice['plan']['rest'] == pytest.approx(14.0, abs=1e-4)
-    # Filled up in lap 4: from then on it is the tank.
+    # Filled up in lap 4: no plan up to the next line, then one from laps 2 and 3. 31 l, 75 s, 4 to go.
     data = past_the_line()
     data['FuelLevel'][700:] += 9
-    assert fed(data, upto=900).advice(90.0)['note'] == NOT_FALLING
+    assert shown(fed(data, upto=800).advice(80.0)) == {'note': REFUELLED}
+    advice = fed(data, upto=900).advice(90.0, 30.0, 0.0, True)
+    assert (advice['note'], advice['lap'], advice['laps_left']) == (None, 4, 4)
+    assert advice['plan']['rest'] == pytest.approx(23.0, abs=1e-4)

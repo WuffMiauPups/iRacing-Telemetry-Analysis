@@ -25,6 +25,7 @@ STORED = {None: '', True: 'yes', False: 'no'}
 CAPTIONS = (('lap', 'STAND'), ('range', 'REICHWEITE'), ('rest', 'REST IM ZIEL'),
             ('extra', '+1 RUNDE'), ('stop', 'STOPP'))
 NOTHING = '—'
+UNTIMED = 'Boxenzeit nicht eingerechnet'
 
 
 def texts(advice):
@@ -54,6 +55,8 @@ def texts(advice):
         laps = (f"Runde {advice['stop_from']}" if advice['stop_from'] == advice['stop_to']
                 else f"Runde {advice['stop_from']}–{advice['stop_to']}")
         out['stop'] = (f"{first['stops']} · {laps} · +{dec(first['add'], '.1f')} l", 'warn')
+    if first['state'] in ('Reserve', 'fehlt'):  # needs a stop, and the laps to go take no time off for it
+        out['note'] = ' · '.join(filter(None, (out['note'], UNTIMED)))
     return out
 
 

@@ -35,6 +35,9 @@ def race(data, session, hz=60):
     the share of the lap that lay behind the car. Where the change to green is
     not in the recording, the start is the crossing.
 
+    A line crossing says by `pit` that the car was on pit road at any sample
+    since the point before it.
+
     The finish is the driver's first crossing with the chequered flag shown. It
     is None while that has not happened, so neither the change of the session
     state, nor the last lap counted, nor the end of the recording stands in for it.
@@ -76,6 +79,9 @@ def race(data, session, hz=60):
         if len(entries):
             result['pit_entry'] = point(entries[0])
     result['laps'] = [point(index) for index in later]
+    for before, lap in zip([result['start']] + result['laps'], result['laps']):
+        if pit[before['index'] + 1:lap['index'] + 1].any():
+            lap['pit'] = True
     return result
 
 

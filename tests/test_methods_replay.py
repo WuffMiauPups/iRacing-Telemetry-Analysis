@@ -215,3 +215,16 @@ def test_no_method_takes_a_shortened_first_lap_for_a_whole_one():
     assert column(table, 'Pit-Window', 'per_lap') == [near(v) for v in mean]
     assert column(table, 'Median', 'per_lap') == [near(v) for v in (2, 1.5, 2, 2, 2, 2)]
     assert column(table, 'Gewichtet', 'per_lap') == [near(v) for v in (2, 7 / 5, 10 / 6, 17 / 6, 17.5 / 6, 2.5)]
+
+
+def test_a_lap_with_a_stop_enters_no_method():
+    # Simulated: pit road in lap 4 and 10 l more. Laps 1 to 3 burnt 3, 2 and 1 l: mean and
+    # median 2, weighted 10 / 6. After lap 4: 32 l.
+    data = uneven()
+    data['OnPitRoad'][700:750] = True
+    data['FuelLevel'][700:] += 10
+    _, table = compare(data, session=0, hz=HZ)
+    assert [table[3][method]['per_lap'] for method in METHODS[:3]] == [near(2), near(2), near(10 / 6)]
+    assert table[3]['Mittel']['rest'] == near(32 - 4 * 2)
+    # Lap 5 counts again: 4 l.
+    assert table[4]['Mittel']['per_lap'] == near(10 / 4)

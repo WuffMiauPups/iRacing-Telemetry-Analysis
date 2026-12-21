@@ -282,3 +282,14 @@ def test_the_report_names_a_shortened_first_lap():
     printed = report(race(grid(.9705), session=0))
     assert 'Erste Startlinienüberfahrt im laufenden Rennen' + '  00:01,33' in printed
     assert 'keine ganze Runde' not in printed
+
+
+def test_a_crossing_says_whether_pit_road_came_before_it():
+    # Lines at 100, 220, 340 and 460. The car is on pit road from 230 to 240.
+    data = recording()
+    data['OnPitRoad'][:460] = False
+    data['OnPitRoad'][230:241] = True
+    assert ['pit' in lap for lap in race(data, session=1)['laps']] == [False, True, False]
+    data['OnPitRoad'][230:241] = False
+    data['OnPitRoad'][90:101] = True  # up to the start: before the first lap
+    assert ['pit' in lap for lap in race(data, session=1)['laps']] == [False, False, False]

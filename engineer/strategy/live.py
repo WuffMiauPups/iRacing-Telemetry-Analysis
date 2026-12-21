@@ -16,6 +16,8 @@ NO_DATA = 'keine Daten'
 STALE = 'Daten veraltet'
 WAITING = 'Rennen nicht gestartet'
 FINISHED = 'Ziel erreicht'
+REFUELLED = 'getankt, neue Prognose an der nächsten Linie'
+RISEN = .05  # litres above the lowest level since the last line that only filling up explains
 FIXED = 'Rennen über eine feste Rundenzahl werden noch nicht ausgewertet'
 
 
@@ -37,6 +39,9 @@ class LiveFuel:
         self.points = []     # the start and the crossings since
         self.row = None
         self.note = WAITING
+        self.pit = False     # whether the car was on pit road since the last point
+        self.low = None      # the lowest level of the tank since then
+        self.filled = False  # whether the tank has risen since then
         self.seen = None     # when the last sample was taken
 
     def feed(self, values, at):
@@ -49,6 +54,10 @@ class LiveFuel:
         if values is None or not values['IsOnTrack']:
             return None
         index, self.count, self.seen = self.count, self.count + 1, at
+        fuel = float(values['FuelLevel'])
+        self.pit = self.pit or bool(values['OnPitRoad'])
+        self.low = fuel if self.low is None else min(self.low, fuel)
+        self.filled = self.filled or fuel > self.low + RISEN
         if self.first is None:
             self.first = values['SessionTick']
         inside, position, state = values['SessionNum'] == self.session, values['LapDistPct'], values['SessionState']
@@ -68,20 +77,26 @@ class LiveFuel:
             self.row, self.note = None, FINISHED
             return None
         self.points.append({'index': index, 'time': float(values['SessionTick'] - self.first) / self.hz,
-                            'fuel': float(values['FuelLevel'])})
+                            'fuel': fuel})
         if beyond:
             self.points[0]['behind'] = float(position)
+        if self.pit and self.points[1:]:
+            self.points[-1]['pit'] = True
+        self.pit, self.low, self.filled = False, fuel, False
         self.row, self.note = forecast(self.points, float(values['SessionTimeRemain'])), None
         return self.row
 
     def latest(self, now, limit=LIMIT):
         """The forecast of the last line crossing and a note.
 
-        There is no forecast before the start, after the finish, and once the
-        last sample taken is more than `limit` seconds old; the note says which.
+        There is no forecast before the start, after the finish, from filling
+        up to the next line, and once the last sample taken is more than
+        `limit` seconds old; the note says which.
         """
         if self.seen is None:
             return None, NO_DATA
         if now - self.seen > limit:
             return None, STALE
+        if self.row and self.filled:
+            return None, REFUELLED
         return self.row, self.note

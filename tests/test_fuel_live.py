@@ -9,11 +9,11 @@ import pytest
 
 from engineer.replay.fuel import replay
 from engineer.strategy.fuel import table
-from engineer.strategy.live import (FINISHED, FIXED, LIMIT, NO_DATA, STALE, WAITING,
+from engineer.strategy.live import (FINISHED, FIXED, LIMIT, NO_DATA, REFUELLED, STALE, WAITING,
                                     LiveFuel, sample)
 from telemetry.tick_source import BufferRing
 from tests.fake_sim import FakeSim
-from tests.test_fuel_replay import CROSSINGS, FORECAST, HZ, past_the_line, recording
+from tests.test_fuel_replay import CROSSINGS, FORECAST, HZ, past_the_line, pit_stop, recording
 
 LAYOUT = {'SessionTick': ('i', 1), 'SessionNum': ('i', 1), 'SessionState': ('i', 1),
           'SessionFlags': ('I', 1), 'LapDistPct': ('f', 1), 'FuelLevel': ('f', 1),
@@ -103,6 +103,15 @@ def variants():
     data = recording()
     data['SessionState'][:50] = 3
     yield 'green on the line', data
+    yield 'a stop', pit_stop()
+    for name, begin, stop in (('a start from the pit lane', 0, 100), ('pit road up to a line', 440, 451),
+                              ('pit road from a line on', 450, 460), ('pit road just after a line', 451, 452)):
+        data = recording()
+        data['OnPitRoad'][begin:stop] = True
+        yield name, data
+    data = past_the_line()
+    data['OnPitRoad'][:160] = True
+    yield 'green past the line on pit road', data
 
 
 @pytest.mark.parametrize('name, data', variants(), ids=[name for name, _ in variants()])
@@ -144,7 +153,9 @@ def test_the_variants_are_not_all_alike():
     # 40 ticks gone before the line at 450, 7 more around the one at 850.
     assert lines['ticks lost, some of them at a line'] == [50, 250, 410, 610, 805, 1003, 1253, 1453]
     filled = live(dict(variants())['filled up in lap 4'])[1]
-    assert [row['laps_left'] is None for row in filled] == [True, False, False, False] + [True] * 4
+    assert [row['laps_left'] is None for row in filled] == [True] + [False] * 7
+    assert [row['counted'] for row in filled] == [False, True, True, True, False, True, True, True]
+    assert [row['counted'] for row in live(dict(variants())['pit road from a line on'])[1]][:5] == [False, True, False, False, True]
     # Lap 6 of the race as worked out for the replay: 17.5 l, 12.5 / 6 l a lap, 2 laps to go.
     row = live(recording())[1][6]
     assert (row['lap'], row['laps_left']) == (6, 2)
@@ -260,3 +271,34 @@ def test_a_race_over_a_number_of_laps_is_known_at_a_start_past_the_line():
     data['SessionLapsTotal'][:] = 20
     engine, rows = live(data)
     assert rows == [] and engine.points == [] and engine.latest(179.9) == (None, FIXED)
+
+
+def test_no_forecast_from_filling_up_to_the_next_line():
+    # Pit road from 1000 on, 10 l at 1100, the next line at 1300.
+    engine = LiveFuel(0, HZ)
+    said = {}
+    for n, tick in ticks(pit_stop()):
+        engine.feed(sample(tick), at=n / HZ)
+        row, note = engine.latest(n / HZ)
+        said[n] = row and row['lap'], note
+    assert (said[1050], said[1099]) == ((5, None), (5, None))
+    assert (said[1100], said[1299]) == ((None, REFUELLED), (None, REFUELLED))
+    assert (said[1300], said[1301]) == ((6, None), (6, None))
+
+
+@pytest.mark.parametrize('sample_, litres, line', [(1100, 1.5, 1050), (1250, 1.5, 1050), (1250, .2, 1050), (1301, 1.5, 1300)])
+def test_a_splash_smaller_than_what_was_burnt_since_the_line_is_filling_up_too(sample_, litres, line):
+    # The fuel goes in over ten samples, in which .1 l is burnt, so no single step is a large one. The tank is
+    # back below what it held at the line, or never above it, long before the next line.
+    data = recording()
+    i = np.arange(len(data['FuelLevel']))
+    data['OnPitRoad'][1000:1350] = True
+    data['FuelLevel'] = (data['FuelLevel'] + litres * np.clip((i - sample_ + 1) / 10, 0, 1)).astype('f4')
+    engine, notes = LiveFuel(0, HZ), []
+    for n, tick in ticks(data):
+        engine.feed(sample(tick), at=n / HZ)
+        notes.append(engine.latest(n / HZ)[1])
+    following = next(crossing for crossing in CROSSINGS if crossing > sample_)
+    assert notes[line:sample_] == [None] * (sample_ - line)
+    assert notes[sample_ + 10:following] == [REFUELLED] * (following - sample_ - 10)
+    assert notes[following] is None

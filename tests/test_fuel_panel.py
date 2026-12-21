@@ -50,15 +50,16 @@ def test_the_panel_shows_the_plan_of_the_strategy(app, store):
     panel.update_snapshot({'fuel_plan': advisor.advice(110.0, 30.0, 16.0, None)})
     assert labels(panel) == {'lap': ('Runde 5 · 20,0 l', 'none'), 'range': ('10,0 R', 'none'),
                              'rest': ('14,0 l · Reserve', 'warn'), 'extra': ('12,0 l · Reserve', 'warn'),
-                             'stop': ('—', 'none'), 'note': 'Reglement ungeklärt'}
+                             'stop': ('—', 'none'), 'note': 'Reglement ungeklärt · Boxenzeit nicht eingerechnet'}
     panel.update_snapshot({'fuel_plan': advisor.advice(110.0, 30.0, 16.0, False)})
-    assert labels(panel)['stop'] == ('—', 'none') and labels(panel)['note'] == 'Betankung verboten'
+    assert labels(panel)['stop'] == ('—', 'none') and labels(panel)['note'] == 'Betankung verboten · Boxenzeit nicht eingerechnet'
     # Allowed: 4 l can be used, 2 laps; one stop at the end of lap 6 or 7, 2 l to fill up.
     panel.update_snapshot({'fuel_plan': advisor.advice(110.0, 30.0, 16.0, True)})
-    assert labels(panel)['stop'] == ('1 · Runde 6–7 · +2,0 l', 'warn') and labels(panel)['note'] == ''
+    assert labels(panel)['stop'] == ('1 · Runde 6–7 · +2,0 l', 'warn') and labels(panel)['note'] == 'Boxenzeit nicht eingerechnet'
     # 18.5 l reserve: 1.5 l to use is no lap, no stop keeps the reserve.
     panel.update_snapshot({'fuel_plan': advisor.advice(110.0, 30.0, 18.5, True)})
-    assert labels(panel)['stop'] == ('—', 'none') and labels(panel)['note'] == 'kein Stopp hält die Reserve'
+    assert labels(panel)['stop'] == ('—', 'none')
+    assert labels(panel)['note'] == 'kein Stopp hält die Reserve · Boxenzeit nicht eingerechnet'
 
 
 def test_the_panel_shows_why_there_is_no_plan(app, store):
@@ -149,7 +150,8 @@ def test_the_live_tab_keeps_its_size_with_the_longest_plan(app, store, monkeypat
     panel = view.fuel_panel
     assert labels(panel) == {'lap': ('Runde 99 · 100,0 l', 'none'), 'range': ('999,9 R', 'none'),
                              'rest': ('-100,0 l · Reserve', 'warn'), 'extra': ('-100,0 l · Reserve', 'warn'),
-                             'stop': ('9 · Runde 99–100 · +100,0 l', 'warn'), 'note': 'kein Stopp hält die Reserve'}
+                             'stop': ('9 · Runde 99–100 · +100,0 l', 'warn'),
+                             'note': 'kein Stopp hält die Reserve · Boxenzeit nicht eingerechnet'}
     # The tab needs no more room than the window gives it, so the right column is not pushed out.
     needed = view.minimumSizeHint()
     assert needed.width() <= width and needed.height() <= height, (needed.width(), needed.height())
@@ -175,12 +177,12 @@ def test_the_texts_of_plans_made_by_hand():
                                       'extra': {'rest': -1.0, 'state': 'fehlt'}}
     assert texts(advice) == {'lap': ('Runde 5 · 20,0 l', 'none'), 'range': ('10,0 R', 'none'),
                              'rest': ('1,0 l · Reserve', 'warn'), 'extra': ('-1,0 l · fehlt', 'bad'),
-                             'stop': ('1 · Runde 7 · +2,0 l', 'warn'), 'note': ''}
+                             'stop': ('1 · Runde 7 · +2,0 l', 'warn'), 'note': 'Boxenzeit nicht eingerechnet'}
     # A range of 0 laps is still a known range, the stops are not known.
     advice['plan'] = plan_of('fehlt', 0.0, -6.0)
     assert texts(advice) == {'lap': ('Runde 5 · 20,0 l', 'none'), 'range': ('0,0 R', 'none'),
                              'rest': ('-6,0 l · fehlt', 'bad'), 'extra': ('-1,0 l · fehlt', 'bad'),
-                             'stop': ('—', 'none'), 'note': ''}
+                             'stop': ('—', 'none'), 'note': 'Boxenzeit nicht eingerechnet'}
     # Less than a lap to go: the strategy has no state, so there is the lap and the reason.
     advice['plan'], advice['extra'] = plan(20.0, 2.0, 0.5), plan(20.0, 2.0, 1.5)
     assert texts(advice) == EMPTY | {'lap': ('Runde 5 · 20,0 l', 'none'), 'note': 'Daten fehlen'}
