@@ -54,6 +54,13 @@ compare tab puts two sessions side by side.
 - **Auto best-lap picking** each session defaults to its own best lap (by sum-of-sectors); both are overridable via per-side dropdowns.
 - **Same-track guardrail** cross-track comparisons are blocked (LapDistPct geometry is track-specific). Cross-car comparisons are allowed but flagged with a soft warning.
 
+### Splitzeiten tab (lap times by driver level)
+
+- **Five levels** by iRating before the race: Anfänger (below 1300), Average, Fortgeschritten (from 2400), Elite (from 3600) and Alien (from 5200), for every class, track and layout found in your downloaded race results.
+- **Qualifying, best race lap and race pace** for the typical driver of a level (median) and for the top five of a split. Race pace is the median of a driver's clean laps.
+- **Seasons stay apart** because the same track is often more than a second slower in the heat. Wet races are left out, also those where the results mention no rain.
+- **Data** `eventresults/eventresult-<id>.json` and `eventresults/laps/lapchart-<id>.json` as iRacing's data API returns them. New files are read while the tab is open. The folder stays on your machine, it holds other drivers' names.
+
 ### Data logging (always on)
 
 - **All-channel recording** (`channels/`) every variable in the sim's live memory at the full 60 Hz, including the per-car arrays of all opponents and the 360 Hz steering torque. Compressed, lossless, one file per minute. The Data Center reads it like an IBT file.
@@ -248,11 +255,13 @@ app.py                     PySide6 GUI entry point
 start_telemetry.bat        Double-click launcher for the GUI (Windows)
 main.py                    Terminal CLI entry point (legacy)
 config.py                  Tunables: tick rates, thresholds, UI sizes
+stufenzeiten.py            Lap times by driver level from downloaded race results, also as CLI
 
 gui/
   live_tab.py              Live tab: map + timing + sectors + car status
   analyze_tab.py           Analyze tab: session tree + 4 plot sub-tabs + CSV export
   compare_tab.py           Compare tab: two-session overlay + sector delta table
+  splits_tab.py            Splitzeiten tab: lap times of five driver levels
   compare_plot_widget.py   Cyan/orange two-lap overlay with cumulative delta panel
   worker.py                QThread worker that drives iRacing + emits snapshots
   timing_panel.py          Ahead / you / behind gap display

@@ -1,12 +1,13 @@
 """PySide6 unified GUI entry point.
 
-Launches a QMainWindow with five tabs:
+Launches a QMainWindow with six tabs:
   - Strategy: read-only Monza race view and offline replay.
   - Live: connects to iRacing via TelemetryWorker; shows timing, qualifying,
     pit, tyres, and the live track map (previously a separate Tk window).
   - Data Center: imports disk telemetry and compares setups.
   - Compare: compares CSV sessions.
   - Analyze: browses race_logs/ and plots lap comparisons interactively.
+  - Splitzeiten: lap times of five driver levels from downloaded race results.
 
 The existing terminal entry (`python main.py`) remains available unchanged
 for users who prefer the CLI.
@@ -26,6 +27,7 @@ from gui.analyze_tab import AnalyzeTab
 from gui.compare_tab import CompareTab
 from gui.worker import TelemetryWorker
 from gui.garage_tab import GarageTab
+from gui.splits_tab import SplitsTab
 
 
 RACE_LOGS_DIR = os.path.join(os.path.dirname(__file__), 'race_logs')
@@ -52,6 +54,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.garage_tab, "Data Center")
         self.strategy_tab = StrategyTab(offline=offline)
         self.tabs.addTab(self.strategy_tab, "Strategie")
+        self.splits_tab = SplitsTab()
+        self.tabs.addTab(self.splits_tab, "Splitzeiten")
         self.analyze_tab.bind_catalogue(self.garage_tab)
 
         self.shell = Shell(self,self.tabs,offline)
@@ -86,6 +90,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.garage_tab.shutdown()
+        self.splits_tab.shutdown()
         if self.thread is None:
             super().closeEvent(event)
             return
