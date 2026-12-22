@@ -67,6 +67,62 @@ def test_buffer_being_overwritten_is_skipped(sim):
     assert ring.lost == 1
 
 
+@pytest.mark.parametrize('written', ['nothing', 'half', 'all', 'all by an older build'])
+def test_the_newest_buffer_is_skipped_too_when_the_sim_overtakes_the_reader(sim, written):
+    class Memory(bytearray):
+        """Holds the reader up right before it copies a row."""
+        def __getitem__(self, part):
+            if isinstance(part, slice) and part.start >= sim.first_buffer and held_up:
+                held_up.pop()()
+            return super().__getitem__(part)
+
+    def sim_goes_on():
+        for n in (4, 5):
+            sim.publish(n, sim.pack(drive(n)))
+        row = sim.pack(drive(6))          # into the buffer of tick 3
+        if written.startswith('all'):
+            sim.publish(6, row)
+            if written != 'all':
+                sim.memory[48 + 8] = 0
+        else:
+            sim.begin(6, row[:sim.row_size // 2] if written == 'half' else b'')
+
+    held_up = []
+    sim.memory = Memory(sim.memory)
+    ring = BufferRing(sim.memory)
+    sim.publish(2, sim.pack(drive(2)))
+    assert numbers(ring.read_new()) == [2]
+    sim.publish(3, sim.pack(drive(3)))
+    if written == 'all by an older build':
+        sim.memory[48 + 8] = 0            # it leaves the counter of the begun ones at zero
+    held_up.append(sim_goes_on)
+    assert ring.read_new() == [] and not held_up
+    if not written.startswith('all'):
+        assert numbers(ring.read_new()) == [4, 5]
+        sim.publish(6, sim.pack(drive(6)))
+    tick = ring.read_new()[-1]
+    assert tick.data == sim.pack(drive(6)) and tick.number == tick.layout.value(tick.data, 'SessionTick') == 6
+    assert ring.lost == 1 and [gap['session_tick'] for gap in ring.gaps] == [4]
+
+
+@pytest.mark.parametrize('begun', [0, 1, 2, 3, 4, 6])
+def test_a_whole_newest_buffer_is_read(sim, begun):
+    # Whatever the sim leaves in the counter: only a change since the table was read is a new write.
+    ring = BufferRing(sim.memory)
+    sim.publish(3, sim.pack(drive(3)))
+    sim.memory[48 + 8] = begun
+    assert numbers(ring.read_new()) == [3]
+
+
+def test_an_empty_tick_is_lost_whatever_the_counters_say(sim):
+    ring = BufferRing(sim.memory)
+    for n in (10, 11, 12, 13, 14):
+        sim.publish(n, bytes(sim.row_size) if n in (11, 13) else sim.pack(drive(n)))
+        assert numbers(ring.read_new()) == ([] if n in (11, 13) else [n])
+    assert ring.lost == 2 and [gap['tick'] for gap in ring.gaps] == [12, 14]
+    assert all(gap['session_tick'] for gap in ring.gaps)
+
+
 def test_reader_thread_keeps_up_with_a_busy_consumer(sim, monkeypatch):
     class Irsdk:
         is_initialized = is_connected = True

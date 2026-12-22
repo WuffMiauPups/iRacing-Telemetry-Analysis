@@ -42,6 +42,12 @@ def _gap(tick, lost):
         if 'SessionNum' in layout else None}
 
 
+def _empty(layout, data):
+    """Whether nothing is in the tick: SessionTick is zero in no tick of a
+    session under way."""
+    return 'SessionTick' in layout and not layout.value(data, 'SessionTick')
+
+
 class Layout:
     """Where each channel sits inside a tick buffer."""
 
@@ -118,17 +124,18 @@ class BufferRing:
         layout = self._current_layout(header)
         now = time.time()
         ticks = []
-        for (number, offset, _), i in sorted(table):
+        for (number, offset, begin), i in sorted(table):
             if number <= self._last:
                 continue
             data = bytes(self._memory[offset:offset + layout.row_size])
             after, _, begun = _BUFFER.unpack_from(
                 self._memory, _BUFFER_TABLE + _BUFFER_SIZE * i)
-            # Skip an older buffer the sim is already overwriting. The newest
-            # one is never next in line, and older sim builds leave the
-            # "begun" counter at zero.
-            torn = number != newest and begun not in (0, number)
-            if after != number or torn:
+            # Skip a buffer the sim is already overwriting: it sets "begun"
+            # before a write and the number after it. When the table was read
+            # that was not yet the newest one, but it can be by now if this
+            # thread was held up. Older sim builds leave "begun" at zero.
+            torn = begun != begin or number != newest and begun not in (0, number)
+            if after != number or torn or _empty(layout, data):
                 continue
             ticks.append(Tick(number, now - (newest - number) / config.SAMPLE_HZ,
                               layout, data))

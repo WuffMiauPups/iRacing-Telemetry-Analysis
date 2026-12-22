@@ -128,6 +128,28 @@ def test_the_file_holds_the_planted_losses_and_the_archive_agrees(tmp_path, caps
         'Vom Leser festgehalten: 7 verlorene Ticks in 4 Lücken'
 
 
+def test_no_empty_tick_gets_behind_the_reader(tmp_path):
+    sim = FakeSim(CHANNELS)
+    conn = Connection()
+    conn.reader = TickReader()
+    conn.reader._ring = BufferRing(sim.memory)
+    recorder = SessionRecorder(tmp_path, TrackMapper())
+    heard, session = [], []
+    recorder.listeners.append(lambda tick: heard.append(tick.layout.value(tick.data, 'SessionTick')))
+    empty = {60, 61, 119, 120, 200}  # 120 and 200 are the last of a batch, 60 the last and 61 the first
+    for n in range(1, 241):
+        sim.publish(n + 1000, bytes(sim.row_size) if n in empty else sim.pack({**drive(n), 'SessionNum': 2}))
+        conn.pending += conn.reader._ring.read_new()
+        if n % 20 == 0:
+            recorder.process(conn)
+            session.append(conn.get('SessionNum'))  # what the worker takes for the session under way
+    recorder.close()
+    assert heard == [n for n in range(1, 241) if n not in empty]
+    assert session == [2] * 12
+    assert [(gap['tick'], gap['lost'], gap['session']) for gap in conn.reader.gaps] == [
+        (1062, 2, 2), (1121, 2, 2), (1201, 1, 2)]
+
+
 def test_losses_in_one_batch_are_kept_one_by_one():
     sim = FakeSim(CHANNELS)
     ring = BufferRing(sim.memory)

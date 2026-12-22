@@ -6,7 +6,6 @@ published into the stand-in for the sim's memory.
 import runpy
 from types import SimpleNamespace
 
-import numpy as np
 import pytest
 
 import config
@@ -326,17 +325,21 @@ def test_the_worker_looks_up_the_cost_of_a_stop():
     assert calls == [STOP_COST['Ferrari 296 GT3', 'monza full'], None, None, None, None]
 
 
+# A tick with nothing in it, the reader lets none through; and one that says nothing but that
+# the driver is on the track.
+EMPTY = [FakeSim(LAYOUT).pack({'IsOnTrack': on_track}) for on_track in (False, True)]
+
+
 @pytest.mark.parametrize('empty', [(20,), (49,), (249,), (700,), (849, 850), range(900, 960), (1040,), (1120,)])
 def test_an_empty_tick_changes_nothing(empty):
-    # Now and then a tick arrives with nothing in it. It is not another session.
+    # An empty tick is not another session.
     data = pit_stop()  # pit road from 1000 to 1150
     data['SessionNum'][:] = 2
-    nothing = {name: np.zeros_like(values) for name, values in data.items()}
     kinds = {0: 'Practice', 2: 'Race'}
     plain, disturbed = Advisor(kinds.get, HZ), Advisor(kinds.get, HZ)
-    for (n, tick), (_, blank) in zip(ticks(data), ticks(nothing)):
-        if n in empty:
-            disturbed.take(blank._replace(time=n / HZ))
+    for n, tick in ticks(data):
+        for row in EMPTY if n in empty else ():
+            disturbed.take(tick._replace(time=n / HZ, data=row))
         for advisor in (plain, disturbed):
             advisor.take(tick._replace(time=n / HZ))
         assert disturbed.advice(n / HZ, 30.0, 0.0, True) == plain.advice(n / HZ, 30.0, 0.0, True), n
@@ -345,8 +348,8 @@ def test_an_empty_tick_changes_nothing(empty):
 
 def test_empty_ticks_are_no_sign_of_life():
     advisor = fed(recording(), upto=300)
-    nothing = {name: np.zeros_like(values) for name, values in recording().items()}
-    for n, tick in ticks(nothing):
+    for n, tick in ticks(recording()):
         if n > 300:
-            advisor.take(tick._replace(time=n / HZ))
+            for row in EMPTY:
+                advisor.take(tick._replace(time=n / HZ, data=row))
     assert shown(advisor.advice(30.0 + LIMIT + .05)) == {'note': STALE}
