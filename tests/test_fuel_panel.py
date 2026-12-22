@@ -1,11 +1,13 @@
 """The fuel panel of the Live tab: what it shows for a plan and how it keeps its settings."""
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from engineer.strategy.advice import FIELDS
 from tests.test_fuel_advice import TICKED, fed, ticked
 from tests.test_fuel_replay import recording
+from tests.test_leader import advice as leader_advice, race
 
 
 @pytest.fixture
@@ -79,6 +81,20 @@ def test_the_panel_names_the_time_of_the_stop(app, store):
         advisor = fed(ticked(flags), upto=300, layout=TICKED)
         panel.update_snapshot({'fuel_plan': advisor.advice(30.0, 30.0, 0.0, True, (15.0, 1.0), 10.0)})
         assert labels(panel)['note'] == note
+
+
+def test_the_panel_names_the_lap_the_leader_adds(app, store):
+    from gui.fuel_panel import FuelPanel
+    panel = FuelPanel(store=store())
+    panel.update_snapshot({'fuel_plan': leader_advice(race(60), upto=450)})
+    assert labels(panel)['rest'] == ('12,0 l · reicht', 'ok') and labels(panel)['note'] == 'eine Runde mehr durch den Führenden eingerechnet'
+    panel.update_snapshot({'fuel_plan': leader_advice(race(40), upto=450)})
+    assert labels(panel)['rest'] == ('14,0 l · reicht', 'ok') and labels(panel)['note'] == ''
+    # 22 l less and no filling up: the lap comes after the word on the rules and on the time of a stop.
+    data = race(60)
+    data['FuelLevel'] = data['FuelLevel'] - np.float32(22)
+    panel.update_snapshot({'fuel_plan': leader_advice(data, upto=450, refuel=False)})
+    assert labels(panel)['note'].endswith('Boxenzeit nicht eingerechnet · eine Runde mehr durch den Führenden eingerechnet')
 
 
 def test_the_panel_shows_why_there_is_no_plan(app, store):
