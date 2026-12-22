@@ -2,6 +2,7 @@
 mapper. Shared by the GUI worker and the terminal version."""
 
 import json
+import math
 import os
 
 from telemetry.channel_archive import ChannelRecorder
@@ -69,10 +70,11 @@ class SessionRecorder:
             self._last_check = (state,now)
 
     def _map_track(self, conn, player_idx):
-        yaw = conn.get('YawNorth')
+        # The car does not move where it points: on an oval it is always turned in a bit.
+        slip = math.atan2(conn.get('VelocityY') or 0, conn.get('VelocityX') or 0)
         self.track_mapper.record_tick(
             conn.get('CarIdxLapDistPct')[player_idx], conn.get('Speed'),
-            conn.get('Yaw') if yaw is None else yaw, now=conn.get('SessionTime'))
+            conn.get('YawNorth') - slip, now=conn.get('SessionTime'), on_pit_road=conn.get('OnPitRoad'))
 
     def _guard(self, step, *args, **kwargs):
         """One failing consumer must not stop the others. Report it once."""

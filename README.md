@@ -157,14 +157,18 @@ Pace_n = alpha * LapTime_n + (1 - alpha) * Pace_(n-1)    where alpha = 0.4
 Integrates car velocity in world coordinates to build the track shape:
 
 ```
-x += speed * sin(yaw_north) * dt
-y += speed * cos(yaw_north) * dt
+course = yaw_north - atan2(velocity_y, velocity_x)
+x += speed * sin(course) * dt
+z += speed * cos(course) * dt
 ```
 
-- Completion based on **coverage** (92 % of 100 track-position buckets),
-  not lap count.
+- Complete after **one full lap** outside the pit lane that ends where it
+  began. The pit lane, a spin, more than half a second of lost ticks or a
+  jump begin the lap again.
 - Layouts saved to `track_db/` as JSON for instant loading on future
-  sessions.
+  sessions. One that lacks part of the lap is mapped again.
+- `python -m telemetry.track_map <.ibt file> ...` makes the layouts from
+  iRacing's own recordings, by GPS.
 - Binary search + linear interpolation maps any car's `LapDistPct` to
   (x, y) screen coordinates.
 
@@ -345,8 +349,8 @@ German.
 - **Formula-car focus** — ABS / traction control indicators are
   intentionally not logged (the target car is a Formula without driver
   aids).
-- **First lap required** — a mapping lap is needed before the track map
-  displays car positions, unless a saved layout exists in `track_db/`.
+- **First lap required** — on a track without a layout in `track_db/` the
+  map appears after the first full lap outside the pit lane.
 - **iRacing clock quirks** — iRacing occasionally tags a few ticks past
   S/F with the old lap number. `mini_sectors.py` detects this via a
   `LapTime` consistency check and rejects those laps from theoretical-best

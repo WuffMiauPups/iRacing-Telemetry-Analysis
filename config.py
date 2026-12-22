@@ -38,10 +38,11 @@ GAP_TREND_MIN_SPAN_S = 3.0   # Shortest baseline a gap trend is fitted over
 GAP_TREND_MIN_NOISE_S = 0.02 # Floor for the outlier band of the trend fit
 
 # --- Track mapper ---
-TRACK_SAMPLE_INTERVAL = 0.003  # Sample every 0.3% of lap distance
-TRACK_COVERAGE_THRESHOLD = 0.92  # 92 of 100 buckets needed
-TRACK_MIN_POINTS_FOR_FINISH = 100
-TRACK_MIN_POINTS_FOR_NORMALIZE = 50
+TRACK_SAMPLE_INTERVAL = 0.0002  # Sample every 0.02% of lap distance
+TRACK_MAX_GAP = 0.01       # A layout lacking a longer part of the lap is not whole
+TRACK_MIN_SPEED = 7.0      # m/s; the tightest corners are taken at 10, a spin ends below
+TRACK_MAX_CLOSING_ERROR = 0.005  # Between end and beginning of the lap, share of the track size
+TRACK_MAP_POINTS = 1000    # Evenly spaced points of a finished layout
 TRACK_LUT_BUCKETS = 1000   # Pre-baked lookup table size for get_position
 
 # --- Map window (Tk) ---
