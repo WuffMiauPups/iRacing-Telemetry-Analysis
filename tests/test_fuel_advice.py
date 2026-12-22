@@ -13,7 +13,7 @@ import config
 from engineer.replay.fuel import replay
 from engineer.strategy import live as live_module
 from engineer.strategy.advice import FIELDS, NO_LAP, NO_RACE, NO_WHOLE_LAP, NOT_FALLING, Advisor
-from engineer.strategy.fuel import STOP_COST, plan
+from engineer.strategy.fuel import STOP_COST, TYRE_TIME, plan
 from engineer.strategy.live import FINISHED, LIMIT, NO_DATA, REFUELLED, STALE, WAITING
 from gui.worker import TelemetryWorker
 from telemetry.channel_archive import ChannelArchive
@@ -188,11 +188,11 @@ def test_the_worker_hands_on_the_finished_plan(monkeypatch, capsys):
     worker.advisor = SimpleNamespace(advice=lambda *args: calls.append(args) or {'note': 'x'})
     monkeypatch.setattr('gui.worker.time.time', lambda: 1234.5)
     assert worker.fuel_settings == (0.0, None)
-    assert worker._fuel_plan() == {'note': 'x'} and calls == [(1234.5, 50.0, 0.0, None, None)]
+    assert worker._fuel_plan() == {'note': 'x'} and calls == [(1234.5, 50.0, 0.0, None, None, None)]
     worker.fuel_settings = (2.5, True)
     worker.conn.driver_info = None
     worker._fuel_plan()
-    assert calls[-1] == (1234.5, None, 2.5, True, None)
+    assert calls[-1] == (1234.5, None, 2.5, True, None, None)
     worker.conn.session_info = None
     assert worker._session_kind(0) is None
 
@@ -314,29 +314,67 @@ def test_the_plan_takes_the_time_of_the_stop_off_the_race():
         assert (advice['laps_left'], advice['stop_time']) == (7, None)
 
 
+TICKED = {**LAYOUT, 'PitSvFlags': ('I', 1)}
+
+
+def ticked(flags):
+    return {**recording(tank=8.0), 'PitSvFlags': np.asarray(flags) * np.ones(len(recording()['SessionTick']), int)}
+
+
+@pytest.mark.parametrize('flags, tyre_time, laps, seconds, tyres', [
+    # The race above. With 10 s for the tyres six laps still fit, 100 + 15 + 6 + 10 s; with 20 s they
+    # do not, and five take 80 + 15 + 4 + 20 s.
+    (0x3F, 10.0, 6, 31.0, True), (0x3F, 20.0, 5, 39.0, True),
+    (0x0F, 20.0, 5, 39.0, True), (0x7F, 20.0, 5, 39.0, True),  # the other bits say nothing about tyres
+    (0x30, 20.0, 6, 21.0, False), (0x00, 20.0, 6, 21.0, False), (0x30, None, 6, 21.0, False),
+    # Some of the tyres, or a car whose time is not known.
+    (0x3E, 20.0, 6, 21.0, None), (0x33, 20.0, 6, 21.0, None), (0x38, 20.0, 6, 21.0, None),
+    (0x3F, None, 6, 21.0, None)])
+def test_the_tyres_chosen_in_the_sim_are_in_the_time_of_the_stop(flags, tyre_time, laps, seconds, tyres):
+    advice = fed(ticked(flags), upto=300, layout=TICKED).advice(30.0, 30.0, 0.0, True, (15.0, 1.0), tyre_time)
+    assert (advice['laps_left'], advice['tyres']) == (laps, tyres)
+    assert advice['stop_time'] == pytest.approx(seconds, abs=1e-3)
+    assert advice['plan']['rest'] == pytest.approx(6 - 2 * laps, abs=1e-4)
+
+
+def test_a_new_choice_counts_at_once_and_without_the_channel_nothing_is_known():
+    # Chosen between two lines, 50 ticks after the one the forecast is from.
+    flags = np.where(np.arange(len(recording()['SessionTick'])) < 300, 0x30, 0x3F)
+    for upto, laps, tyres in ((299, 6, False), (300, 5, True)):
+        advice = fed(ticked(flags), upto=upto, layout=TICKED).advice(30.0, 30.0, 0.0, True, (15.0, 1.0), 20.0)
+        assert (advice['lap'], advice['laps_left'], advice['tyres']) == (1, laps, tyres)
+    advice = fed(recording(tank=8.0), upto=300).advice(30.0, 30.0, 0.0, True, (15.0, 1.0), 20.0)
+    assert (advice['laps_left'], advice['tyres']) == (6, None)
+
+
 def test_the_worker_looks_up_the_cost_of_a_stop():
     calls = []
     worker = TelemetryWorker()
-    worker.advisor = SimpleNamespace(advice=lambda *args: calls.append(args[-1]))
+    worker.advisor = SimpleNamespace(advice=lambda *args: calls.append(args[-2:]))
     drivers = [{'CarIdx': 3, 'CarScreenName': 'BMW M4 GT3 EVO'}, {'CarIdx': 7, 'CarScreenName': 'Ferrari 296 GT3'}]
     for track, own in (('monza full', 7), ('monza full', 3), ('imola', 7), (None, 7), ('monza full', None)):
         worker.conn = SimpleNamespace(driver_info={'DriverCarIdx': own, 'Drivers': drivers},
                                       weekend_info={'TrackName': track} if track else None)
         worker._fuel_plan()
-    assert calls == [STOP_COST['Ferrari 296 GT3', 'monza full'], None, None, None, None]
+    tyres = TYRE_TIME['Ferrari 296 GT3']  # known by car, on any track
+    assert calls == [(STOP_COST['Ferrari 296 GT3', 'monza full'], tyres), (None, None), (None, tyres), (None, tyres), (None, None)]
+
+
+# A tick with nothing in it, the reader lets none through; and one that says nothing but that
+# the driver is on the track.
+EMPTY = [FakeSim(LAYOUT).pack({'IsOnTrack': on_track}) for on_track in (False, True)]
 
 
 @pytest.mark.parametrize('empty', [(20,), (49,), (249,), (700,), (849, 850), range(900, 960), (1040,), (1120,)])
 def test_an_empty_tick_changes_nothing(empty):
-    # Now and then a tick arrives with nothing in it. It is not another session.
+    # An empty tick is not another session.
     data = pit_stop()  # pit road from 1000 to 1150
     data['SessionNum'][:] = 2
-    nothing = {name: np.zeros_like(values) for name, values in data.items()}
     kinds = {0: 'Practice', 2: 'Race'}
     plain, disturbed = Advisor(kinds.get, HZ), Advisor(kinds.get, HZ)
-    for (n, tick), (_, blank) in zip(ticks(data), ticks(nothing)):
-        if n in empty:
-            disturbed.take(blank._replace(time=n / HZ))
+    for n, tick in ticks(data):
+        for row in EMPTY if n in empty else ():
+            disturbed.take(tick._replace(time=n / HZ, data=row))
         for advisor in (plain, disturbed):
             advisor.take(tick._replace(time=n / HZ))
         assert disturbed.advice(n / HZ, 30.0, 0.0, True) == plain.advice(n / HZ, 30.0, 0.0, True), n
@@ -345,8 +383,8 @@ def test_an_empty_tick_changes_nothing(empty):
 
 def test_empty_ticks_are_no_sign_of_life():
     advisor = fed(recording(), upto=300)
-    nothing = {name: np.zeros_like(values) for name, values in recording().items()}
-    for n, tick in ticks(nothing):
+    for n, tick in ticks(recording()):
         if n > 300:
-            advisor.take(tick._replace(time=n / HZ))
+            for row in EMPTY:
+                advisor.take(tick._replace(time=n / HZ, data=row))
     assert shown(advisor.advice(30.0 + LIMIT + .05)) == {'note': STALE}

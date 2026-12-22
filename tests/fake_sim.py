@@ -46,6 +46,14 @@ class FakeSim:
         self.memory[start:start + self.row_size] = row
         struct.pack_into('<i', self.memory, head, number)
 
+    def begin(self, number, row=b''):
+        """Leave a tick half written: its number is not yet set, and behind the
+        part in `row` its buffer is empty."""
+        slot = number % self.BUFFERS
+        start = self.first_buffer + slot * self.row_size
+        struct.pack_into('<i', self.memory, 48 + 16 * slot + 8, number)
+        self.memory[start:start + self.row_size] = row.ljust(self.row_size, b'\0')
+
 
 CARS = 4
 CHANNELS = {

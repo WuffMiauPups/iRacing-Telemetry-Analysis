@@ -10,7 +10,7 @@ import itertools
 import pytest
 
 from engineer.strategy import fuel as module
-from engineer.strategy.fuel import FIELDS, STOP_COST, laps_with_stops, main, plan, saving
+from engineer.strategy.fuel import FIELDS, STOP_COST, TYRE_TIME, laps_with_stops, main, plan, saving
 from tests.test_fuel_replay import HZ, recording
 
 
@@ -338,6 +338,21 @@ def test_command_prints_what_one_lap_more_asks_to_save(monkeypatch, capsys):
 def test_the_time_of_the_stops_is_taken_off_the_race(fuel, laps_left, remaining, still, capacity, laps, seconds):
     found = laps_with_stops(fuel, 2, laps_left, remaining, 100, (still, 2), capacity, 0, True)
     assert found == (laps, seconds if seconds is None else near(seconds))
+
+
+@pytest.mark.parametrize('laps_left, remaining, capacity, laps, seconds', [
+    (10, 950, 40, 9, 54),                # ten laps take 900 + 30 + 20 + 5 s, nine 800 + 54 s
+    (10, 960, 40, 10, 55),
+    (12, 1190, 10, 11, 106)])            # two stops, and new tyres at both: 2 x 50 + 6 s
+def test_new_tyres_are_added_at_every_stop(laps_left, remaining, capacity, laps, seconds):
+    assert laps_with_stops(10, 2, laps_left, remaining, 100, (30, 2), capacity, 0, True, tyres=20) == (laps, near(seconds))
+
+
+@pytest.mark.parametrize('standing, litres', [
+    (27.72, 12.0), (46.58, 63.6), (45.33, 54.85), (39.28, 40.0), (30.35, 20.0), (36.78, 40.0)])
+def test_the_time_for_tyres_is_that_of_the_recorded_stops(standing, litres):
+    # Standing without service 1.46 s, as at the two stops for fuel only.
+    assert 1.46 + litres / 2.6 + TYRE_TIME['Ferrari 296 GT3'] == pytest.approx(standing, abs=1.6)
 
 
 def test_the_laps_stay_as_they_are_without_a_cost_or_a_stop():

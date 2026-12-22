@@ -18,6 +18,7 @@ PATHS = {
     "export": "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
     "search": "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0m-2 5 6 6",
     "sliders": "M3 6h4m4 0h10M3 18h10m4 0h4M7 3h4v6H7zM13 15h4v6h-4z",
+    "levels": "M4 4h6M4 9.3h9M4 14.6h12M4 20h16",
 }
 
 
@@ -86,7 +87,7 @@ class Shell(QWidget):
         for i in range(tabs.count()):
             name = tabs.tabText(i)
             btn = QPushButton({"Analyze":"Analyse","Compare":"Vergleich"}.get(name,name),objectName="nav")
-            key = {"Analyze":"analyze","Compare":"compare","Live":"live","Data Center":"data","Strategie":"sliders"}[name]
+            key = {"Analyze":"analyze","Compare":"compare","Live":"live","Data Center":"data","Strategie":"sliders","Splitzeiten":"levels"}[name]
             btn.setIconSize(QSize(18,18))
             btn.setCheckable(True)
             btn.setAutoExclusive(True)

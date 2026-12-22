@@ -1,0 +1,632 @@
+"""Lap times of the five driver levels, from downloaded race results.
+
+The 60 Hz reader runs in this process and loses ticks if another thread keeps
+the interpreter for more than 50 ms. Two things here would: reading a long lap
+chart, so a process of its own does that, and filling a table with thousands
+of cells, so the list only works out the visible ones.
+"""
+import math
+import sys
+from pathlib import Path
+from statistics import median
+
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPointF, QProcess, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLineEdit,
+                               QScrollArea, QSplitter, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
+                               QTabBar, QTableView, QTableWidgetItem, QToolTip, QVBoxLayout, QWidget)
+
+import stufenzeiten as sz
+from gui.garage_tab import button, clock, label, table
+from gui.style import LIME, MUTED, dec, icon, text
+
+INK, CARD, HAIR, TOP5 = "#f2f6fc", "#151b23", "#2a3440", "#69ceff"
+RAMP = ("#566a45", "#6f8b4c", "#8aad52", "#a5d157", LIME)  # slow to fast, one hue
+NAMES = [name for name, _, _ in sz.STUFEN]
+RANGES = [f"{low}–{high - 1}" if low and high < 10**6 else f"ab {low}" if low else f"unter {high}"
+          for _, low, high in sz.STUFEN]
+SHORT = [name.replace("Fortgeschritten", "Fortgeschr.") for name in NAMES]
+METHOD = ("Typisch ist der Median der Fahrer einer Stufe, eingeteilt nach dem iRating vor dem Rennen. Renn-Pace ist der "
+          "Median der sauberen Runden, ohne Startrunde, Vorfälle und Boxenstopps. Top 5 sind die ersten fünf im Ziel, "
+          "eingeteilt nach dem iRating-Schnitt des Splits. Nur trockene Rennen, Zeiten über 107 % der schnellsten zählen "
+          f"nicht. * unter {sz.MIN_ZEITEN} Fahrer, unsicher.")
+
+
+def count(n):
+    return f"{n:,}".replace(",", ".")
+
+
+def splits(n):
+    return f"{count(n)} Split" + "s" * (n != 1)
+
+
+def day(iso):
+    year, month, date = iso.split("-")
+    return f"{date}.{month}.{year[2:]}"
+
+
+def season_name(season):
+    return "alle Saisons" if season == sz.ALLE else season
+
+
+def pick(level, kind, top5):
+    """A level's time for the lists: its typical driver, or the top five of its splits."""
+    v = level[kind]
+    if top5:
+        return dict(zeit=v["top5"], n=5 * level["splits"] if v["top5"] else 0, source=splits(level["splits"]))
+    return dict(zeit=v["zeit"], n=v["n"], source=f"{count(v['n'])} Fahrer")
+
+
+def shown(value):
+    """A lap time, marked when too few drivers stand behind it."""
+    return clock(value["zeit"]) + ("*" if 0 < value["n"] < sz.MIN_ZEITEN else "")
+
+
+def reference(values):
+    """The fastest level that has enough drivers."""
+    return next((v for v in reversed(values) if v["n"] >= sz.MIN_ZEITEN), None)
+
+
+def put(view, rows):
+    """Fill a small table and make it as high as its rows."""
+    view.setRowCount(len(rows))
+    for i, contents in enumerate(rows):
+        for j, content in enumerate(contents):
+            cell = QTableWidgetItem(content)
+            cell.setTextAlignment(Qt.AlignCenter)
+            if content == "—" or content.endswith("*"):
+                cell.setForeground(QColor(MUTED))
+            view.setItem(i, j, cell)
+    fit(view)
+
+
+def fit(view):
+    """As high as its rows, plus the scroll bar it needs in a narrow window."""
+    bar = view.horizontalScrollBar()
+    view.setFixedHeight(view.horizontalHeader().sizeHint().height() + view.rowHeight(0) * view.rowCount() + 2
+                        + (bar.sizeHint().height() if bar.maximum() else 0))
+
+
+class Overview(QAbstractTableModel):
+    """One row per combination: dict(kombi, season, values, races, cars)."""
+    resorted = Signal()
+    HEAD = ["Klasse", "Strecke", *(f"{a}\n{b}" for a, b in zip(SHORT, RANGES)), "Rennen"]
+
+    def __init__(self):
+        super().__init__()
+        self.rows, self.column, self.falling = [], 0, False
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.HEAD)
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        if orientation == Qt.Horizontal and role == Qt.DisplayRole:
+            return self.HEAD[section]
+
+    def data(self, index, role=Qt.DisplayRole):
+        row, column = self.rows[index.row()], index.column()
+        (group, *place), races = row["kombi"], column == len(self.HEAD) - 1
+        if column < 2:
+            if role == Qt.UserRole:  # two lines, see TwoLines
+                return place if column else [group, season_name(row["season"])]
+            if role == Qt.ToolTipRole:
+                return " · ".join(filter(None, place)) if column else ", ".join(row["cars"])
+        elif role == Qt.TextAlignmentRole:
+            return Qt.AlignCenter
+        elif role == Qt.DisplayRole:
+            return count(row["races"]) if races else shown(row["values"][column - 2])
+        elif role == Qt.ToolTipRole and not races:
+            return row["values"][column - 2]["source"]
+        elif role == Qt.ForegroundRole and not races and row["values"][column - 2]["n"] < sz.MIN_ZEITEN:
+            return QColor(MUTED)
+
+    def sort(self, column, order=Qt.AscendingOrder):
+        self.column, self.falling = column, order == Qt.DescendingOrder
+        self.show_rows(self.rows)
+        self.resorted.emit()
+
+    def key(self, row):
+        group, track, variant = (part.casefold() for part in row["kombi"])
+        if self.column < 2:
+            return (track, variant, group) if self.column else (group, track, variant)
+        return row["races"] if self.column == len(self.HEAD) - 1 else row["values"][self.column - 2]["zeit"]
+
+    def show_rows(self, rows):
+        self.beginResetModel()
+        known = [row for row in rows if self.key(row) is not None]
+        self.rows = sorted(known, key=self.key, reverse=self.falling) + [row for row in rows if self.key(row) is None]
+        self.endResetModel()
+
+    def find(self, kombi):
+        return next((i for i, row in enumerate(self.rows) if row["kombi"] == kombi), None)
+
+
+class Header(QHeaderView):
+    """The sort arrow stands above the words, beside them is no room."""
+    def paintSection(self, p, rect, section):
+        p.save()
+        super().paintSection(p, rect, section)
+        p.restore()
+        if section == self.sortIndicatorSection():
+            x, y = rect.center().x() + .5, rect.top() + 5
+            tip, base = (y, y + 4) if self.sortIndicatorOrder() == Qt.AscendingOrder else (y + 4, y)
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(LIME))
+            p.drawPolygon([QPointF(x - 4, base), QPointF(x + 4, base), QPointF(x, tip)])
+
+
+class TwoLines(QStyledItemDelegate):
+    def paint(self, p, option, index):
+        cell = QStyleOptionViewItem(option)
+        self.initStyleOption(cell, index)
+        cell.widget.style().drawControl(QStyle.CE_ItemViewItem, cell, p, cell.widget)
+        p.save()
+        box = option.rect.adjusted(10, 4, -4, -4)
+        first, second = index.data(Qt.UserRole)
+        for line, color, weight, size, align in ((first, INK, QFont.DemiBold, 13, Qt.AlignTop),
+                                                 (second, MUTED, QFont.Normal, 12, Qt.AlignBottom)):
+            font = QFont(option.font)
+            font.setPixelSize(size)
+            font.setWeight(weight)
+            p.setFont(font)
+            p.setPen(QColor(color))
+            p.drawText(box, align | Qt.AlignLeft, p.fontMetrics().elidedText(line, Qt.ElideRight, box.width()))
+        p.restore()
+
+
+class LevelChart(QFrame):
+    """One row per level on a common time axis: how the drivers spread, and the top five of a split."""
+    LEFT, RIGHT, TOP, ROW, AXIS, LEGEND = 132, 116, 8, 47, 24, 30
+
+    def __init__(self):
+        super().__init__(objectName="card")
+        self.levels, self.kind, self.picked, self.hover = [], "beste", [], None
+        self.setMouseTracking(True)
+        self.setMinimumWidth(400)
+        self.setFixedHeight(self.TOP + len(NAMES) * self.ROW + self.AXIS + self.LEGEND)
+
+    def show_levels(self, levels, kind, picked):
+        """picked: per level the time to write on the right."""
+        self.levels, self.kind, self.picked = levels, kind, picked
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        values = [level[self.kind] for level in self.levels]
+        with QPainter(self) as p:
+            p.setRenderHint(QPainter.Antialiasing)
+
+            def write(x, y, width, line, size=12, color=MUTED, bold=False, align=Qt.AlignLeft):
+                font = QFont("Segoe UI")
+                font.setPixelSize(size)
+                font.setWeight(QFont.DemiBold if bold else QFont.Normal)
+                p.setFont(font)
+                p.setPen(QColor(color))
+                p.drawText(QRectF(x, y - 12, width, 24), align | Qt.AlignVCenter, line)
+
+            def bar(x, y, width, height, color, radius=0):
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(color))
+                p.drawRoundedRect(QRectF(x, y - height / 2, width, height), radius, radius)
+
+            def median_mark(x, y):
+                bar(x - 3.5, y, 7, 24, CARD)
+                bar(x - 1.5, y, 3, 24, INK)
+
+            def top_mark(x, y):
+                p.setPen(Qt.NoPen)
+                for radius, color in ((7, CARD), (5, TOP5)):
+                    p.setBrush(QColor(color))
+                    p.drawEllipse(QPointF(x, y), radius, radius)
+
+            marks = [t for v in values if v["n"] for t in
+                     ([v["p10"], v["p90"]] if v["n"] >= sz.MIN_ZEITEN else [v["zeit"]]) + [v["top5"] or v["zeit"]]]
+            if not marks:
+                write(0, self.height() / 2, self.width(), "Für diese Auswahl gibt es keine Zeiten.", 14, align=Qt.AlignHCenter)
+                return
+            low, high = min(marks), max(marks)
+            pad = max(.05, (high - low) * .04)
+            low, high = low - pad, high + pad
+            width = self.width() - self.LEFT - self.RIGHT
+            at = lambda t: self.LEFT + (t - low) / (high - low) * width
+            bottom = self.TOP + len(values) * self.ROW
+
+            if self.hover is not None:
+                bar(5, self.TOP + (self.hover + .5) * self.ROW, self.width() - 10, self.ROW - 4, "#1d2731", 6)
+            step = next((s for s in (.1, .2, .5, 1, 2, 5, 10, 20, 30, 60) if (high - low) / s * 50 <= width), 120)
+            for n in range(math.ceil(low / step), math.floor(high / step) + 1):
+                x = round(at(n * step)) + .5
+                p.setPen(QPen(QColor(HAIR), 1))
+                p.drawLine(QPointF(x, self.TOP + 4), QPointF(x, bottom + 4))
+                write(x - 40, bottom + 15, 80, clock(n * step)[:-2 if step < 1 else -4], align=Qt.AlignHCenter)
+
+            best = reference(self.picked)
+            for i, (v, chosen) in enumerate(zip(values, self.picked)):
+                y = self.TOP + (i + .5) * self.ROW
+                write(16, y - 9, self.LEFT - 20, NAMES[i], 14, INK, True)
+                write(16, y + 10, self.LEFT - 20, chosen["source"])
+                if v["n"] >= sz.MIN_ZEITEN:
+                    bar(at(v["p10"]), y, at(v["p90"]) - at(v["p10"]), 2, RAMP[i])
+                    bar(at(v["p25"]), y, max(4, at(v["p75"]) - at(v["p25"])), 16, RAMP[i], 4)
+                if v["n"]:
+                    median_mark(at(v["zeit"]), y)
+                if v["top5"]:
+                    top_mark(at(v["top5"]), y)
+                x, room = self.width() - self.RIGHT, self.RIGHT - 14
+                sure = chosen["n"] >= sz.MIN_ZEITEN
+                write(x, y - 9 if chosen["n"] else y, room, shown(chosen), 17, INK if sure else MUTED, True, Qt.AlignRight)
+                if best and chosen["n"] and chosen is not best:
+                    write(x, y + 11, room, dec(chosen["zeit"] - best["zeit"], "+.3f").replace("-", "−") + " s",
+                          align=Qt.AlignRight)
+
+            x, y = 16, self.height() - 17
+            for draw, name in ((lambda: median_mark(x + 9, y), "typischer Fahrer"),
+                               (lambda: bar(x, y, 18, 12, RAMP[2], 4), "mittlere Hälfte"),
+                               (lambda: bar(x, y, 18, 2, RAMP[2]), "10 bis 90 %"),
+                               (lambda: top_mark(x + 9, y), "Top 5 im Split")):
+                draw()
+                write(x + 25, y, 120, name)
+                x += 25 + p.fontMetrics().horizontalAdvance(name) + 16
+
+    def mouseMoveEvent(self, event):
+        row = int((event.position().y() - self.TOP) // self.ROW)
+        row = row if 0 <= row < len(self.levels) else None
+        if row != self.hover:
+            self.hover = row
+            self.update()
+        if row is None:
+            QToolTip.hideText()
+        else:
+            QToolTip.showText(event.globalPosition().toPoint(), self.describe(row), self)
+
+    def leaveEvent(self, event):
+        self.hover = None
+        self.update()
+
+    def describe(self, row):
+        level = self.levels[row]
+        v, best = level[self.kind], reference([other[self.kind] for other in self.levels])
+        lines = [f"{NAMES[row]}, iRating {RANGES[row]}" + (f" (in den Daten meist um {count(round(level['ir']))})" if level["ir"] else "")]
+        if v["n"]:
+            gap = f", {dec((v['zeit'] / best['zeit'] - 1) * 100, '+.1f')} %" if best and v is not best else ""
+            lines.append(f"{clock(v['zeit'])} typisch, Median von {count(v['n'])} Fahrern{gap}")
+        if v["n"] >= sz.MIN_ZEITEN:
+            lines.append(f"{clock(v['p25'])} bis {clock(v['p75'])} fährt die mittlere Hälfte")
+            lines.append(f"{clock(v['p10'])} bis {clock(v['p90'])} fahren 10 bis 90 %")
+        if v["top5"]:
+            lines.append(f"{clock(v['top5'])} fahren die Top 5, Median aus {splits(level['splits'])}")
+        return "\n".join(lines)
+
+
+class SplitsTab(QWidget):
+    def __init__(self, folder=sz.ORDNER):
+        super().__init__()
+        self.folder = Path(folder)
+        self.data, self.order = {}, []
+        self.current = self.season = None  # combination in the detail view, and its season if picked there
+        self.process = self.seen = None
+        self.loaded = False
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 12, 16, 14)
+        layout.setSpacing(12)
+
+        head = QHBoxLayout()
+        head.addWidget(text("Splitzeiten", "title"))
+        self.status = label()
+        self.status.setObjectName("muted")
+        head.addSpacing(16)
+        head.addWidget(self.status, 1)
+        self.refresh = button("Aktualisieren", self.start)
+        self.refresh.setIcon(icon("refresh"))
+        head.addWidget(self.refresh)
+        layout.addLayout(head)
+
+        filters = QHBoxLayout()
+        self.kind = QTabBar()
+        for key, title in sz.ARTEN:
+            self.kind.setTabData(self.kind.addTab(title), key)
+        self.kind.setTabToolTip(0, "Schnellste Runde in der Qualifikation")
+        self.kind.setTabToolTip(1, "Schnellste Runde im Rennen")
+        self.kind.setTabToolTip(2, "Median der sauberen Rennrunden")
+        self.kind.setCurrentIndex(1)
+        self.who = QComboBox()
+        self.who.addItem("Typischer Fahrer", "zeit")
+        self.who.addItem("Top 5 im Split", "top5")
+        self.group = QComboBox()
+        self.period = QComboBox()
+        self.period.setToolTip("Bei Hitze ist dieselbe Strecke oft über eine Sekunde langsamer. Jede Saison zählt deshalb für sich.")
+        self.query = QLineEdit()
+        self.query.setPlaceholderText("Strecke oder Auto …")
+        self.query.setClearButtonEnabled(True)
+        self.query.addAction(icon("search"), QLineEdit.LeadingPosition)
+        filters.addWidget(self.kind)
+        filters.addSpacing(12)
+        filters.addWidget(self.who)
+        filters.addWidget(self.group)
+        filters.addWidget(self.period)
+        filters.addWidget(self.query, 1)
+        layout.addLayout(filters)
+
+        split = QSplitter()
+        split.setChildrenCollapsible(False)
+        layout.addWidget(split, 1)
+        left = QWidget()
+        left.setMaximumWidth(1000)
+        side = QVBoxLayout(left)
+        side.setContentsMargins(0, 0, 4, 0)
+        self.overview = Overview()
+        self.list = QTableView()
+        self.list.setModel(self.overview)
+        self.list.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.list.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.list.setAlternatingRowColors(True)
+        self.list.setShowGrid(False)
+        self.list.verticalHeader().hide()
+        self.list.verticalHeader().setDefaultSectionSize(44)
+        lines = TwoLines(self.list)
+        header = Header(Qt.Horizontal, self.list)
+        header.setSectionsClickable(True)
+        self.list.setHorizontalHeader(header)
+        header.setMinimumSectionSize(56)
+        header.setSectionResizeMode(QHeaderView.Fixed)
+        for column in range(2):
+            header.setSectionResizeMode(column, QHeaderView.Stretch)
+            self.list.setItemDelegateForColumn(column, lines)
+        for column, width in enumerate([72] * len(NAMES) + [56], 2):
+            self.list.setColumnWidth(column, width)
+        header.setSortIndicator(0, Qt.AscendingOrder)
+        self.list.setSortingEnabled(True)
+        header.setSortIndicatorShown(False)
+        side.addWidget(self.list)
+        self.gaps = label()
+        side.addWidget(self.gaps)
+        self.found = label()
+        self.found.setObjectName("muted")
+        side.addWidget(self.found)
+        split.addWidget(left)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setObjectName("detail")
+        scroll.setStyleSheet("#detail, #detail > QWidget > QWidget {background:transparent}")
+        right = QWidget()
+        work = QVBoxLayout(right)
+        work.setContentsMargins(4, 0, 6, 0)
+        work.setSpacing(10)
+        self.title = label()
+        self.title.setStyleSheet("font-size:18px;font-weight:600")
+        work.addWidget(self.title)
+        self.about = label()
+        self.about.setObjectName("muted")
+        work.addWidget(self.about)
+        self.chart = LevelChart()
+        work.addWidget(self.chart)
+        self.numbers = table(["Stufe", "Quali", "Beste\nRunde", "Renn-\nPace", "Top 5\nQuali", "Top 5\nRunde",
+                              "Top 5\nPace", "Fahrer", "Splits"])
+        work.addWidget(self.numbers)
+        self.seasons = table(["Saison", *(name.replace("geschritten", "ge-\nschritten") for name in NAMES), "Rennen", "Luft\n°C"])
+        self.seasons.setToolTip("Klick zeigt diese Saison oben an")
+        work.addWidget(self.seasons)
+        for view in (self.numbers, self.seasons):
+            view.verticalHeader().setDefaultSectionSize(30)
+            view.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            view.horizontalScrollBar().rangeChanged.connect(lambda *_, v=view: fit(v))
+            header = view.horizontalHeader()
+            header.setStretchLastSection(False)
+            header.setMinimumSectionSize(61)
+            header.setSectionResizeMode(QHeaderView.Stretch)
+            header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.numbers.setSelectionMode(QAbstractItemView.NoSelection)
+        self.numbers.horizontalHeaderItem(7).setToolTip("Alle Fahrer der Stufe, auch ohne gewertete Runde")
+        self.numbers.horizontalHeaderItem(8).setToolTip(f"Rennen, deren Fahrer im Schnitt in dieser Stufe liegen, ab {sz.MIN_SPLIT} Fahrern")
+        self.method = label(METHOD)
+        self.method.setObjectName("muted")
+        work.addWidget(self.method)
+        work.addStretch()
+        scroll.setWidget(right)
+        split.addWidget(scroll)
+        split.setSizes([850, 600])
+        split.setStretchFactor(0, 1)
+        split.setStretchFactor(1, 1)
+
+        self.kind.currentChanged.connect(self.fill)
+        self.who.currentIndexChanged.connect(self.fill)
+        self.group.currentIndexChanged.connect(self.fill)
+        self.period.currentIndexChanged.connect(self.choose_period)
+        self.query.textChanged.connect(self.fill)
+        self.overview.modelReset.connect(self.mark)
+        self.list.selectionModel().currentRowChanged.connect(self.select)
+        self.overview.resorted.connect(self.list.scrollToTop)
+        self.seasons.cellClicked.connect(self.pick_season)
+        self.watch = QTimer(self, interval=60000)
+        self.watch.timeout.connect(self.look)
+
+    # ------------------------------------------------------ reading new files
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self.loaded:
+            self.reload()
+        self.watch.start()
+        self.look()
+
+    def hideEvent(self, event):
+        self.watch.stop()
+        super().hideEvent(event)
+
+    def look(self):
+        """Read again only if files were added since the last time."""
+        folders = [f for f in (self.folder, self.folder / "laps") if f.is_dir()]
+        if [f.stat().st_mtime_ns for f in folders] != self.seen:
+            self.start()
+
+    def start(self):
+        if self.process is not None:
+            return
+        if not self.folder.is_dir():
+            self.status.setText("Noch keine Rennen geladen. Sie gehören in den Ordner eventresults.")
+            return
+        self.seen = [f.stat().st_mtime_ns for f in (self.folder, self.folder / "laps") if f.is_dir()]
+        self.output = ""
+        self.process = QProcess(self)
+        self.process.setProcessChannelMode(QProcess.MergedChannels)
+        self.process.readyRead.connect(self.progress)
+        self.process.finished.connect(self.finished)
+        self.process.errorOccurred.connect(self.failed)
+        self.refresh.setEnabled(False)
+        self.process.start(sys.executable, [str(Path(sz.__file__).resolve()), "--einlesen", str(self.folder)])
+
+    def progress(self):
+        self.output += bytes(self.process.readAll()).decode("utf-8", "replace")
+        done, _, total = self.output.strip().rpartition("\n")[2].partition("/")
+        if done.isdigit() and total.isdigit() and int(total):
+            self.status.setText(f"Lese neue Rennen   {count(int(done))} / {count(int(total))}")
+
+    def failed(self, error):
+        if error == QProcess.FailedToStart:
+            self.output = self.process.errorString()
+            self.finished(-1)
+
+    def finished(self, code, *_):
+        self.process.deleteLater()
+        self.process = None
+        self.refresh.setEnabled(True)
+        self.reload()
+        if code:
+            self.seen = None
+            self.status.setText("Einlesen fehlgeschlagen: " + (self.output.strip().splitlines() or ["unbekannter Fehler"])[-1])
+            self.status.setToolTip(self.output)
+
+    def shutdown(self):
+        self.watch.stop()
+        if self.process is not None:
+            self.process.finished.disconnect()
+            self.process.errorOccurred.disconnect()
+            self.process.kill()  # every race already read is stored
+            self.process.waitForFinished(3000)
+            self.process = None
+
+    # ------------------------------------------------------------ overview
+    def reload(self):
+        top = self.list.rowAt(0)
+        top = self.overview.rows[top]["kombi"] if top >= 0 else None
+        self.data, total = sz.ergebnisse(self.folder)
+        self.loaded = True
+        parts = [f"{count(total['trocken'])} trockene Rennen", f"{count(total['nass'])} nasse weggelassen"]
+        if total["fehler"]:
+            parts.append(f"{len(total['fehler'])} Dateien nicht lesbar")
+        self.status.setText("   ·   ".join(parts) if self.data else "Noch keine Rennen eingelesen")
+        self.status.setToolTip("\n".join(total["fehler"][:20]))
+        groups = sorted({kombi[0] for kombi in self.data}, key=str.casefold)
+        periods = sorted({s for saisons in self.data.values() for s in saisons} - {sz.ALLE}, reverse=True)
+        for box, items in ((self.group, [("Alle Klassen", None), *((g, g) for g in groups)]),
+                           (self.period, [("Neueste Saison je Strecke", None), ("Alle Saisons zusammen", sz.ALLE),
+                                          *((f"Saison {s}", s) for s in periods)])):
+            if items == [(box.itemText(i), box.itemData(i)) for i in range(box.count())]:
+                continue
+            before = box.currentData()
+            box.blockSignals(True)
+            box.clear()
+            for name, value in items:
+                box.addItem(name, value)
+            box.setCurrentIndex(max(0, box.findData(before)))
+            box.blockSignals(False)
+        self.fill()
+        top = self.overview.find(top)
+        if top is not None:  # stay where the user scrolled to
+            self.list.verticalScrollBar().setValue(top)
+
+    def choose_period(self):
+        self.season = None
+        self.fill()
+
+    def listed(self, saisons):
+        """The season a combination is listed with. None when it lacks data."""
+        wanted = self.period.currentData()
+        if wanted is None:
+            return sz.neueste(saisons)
+        if wanted == sz.ALLE and wanted not in saisons:
+            wanted = next(iter(saisons))  # only one season, so there is no sum
+        return wanted if wanted in saisons and saisons[wanted]["fahrer"] >= sz.MIN_FAHRER else None
+
+    def choice(self):
+        return self.kind.tabData(self.kind.currentIndex()), self.who.currentData() == "top5"
+
+    def fill(self, *_):
+        choice, group, period = self.choice(), self.group.currentData(), self.period.currentData()
+        words = self.query.text().casefold().split()
+        rows, small, shares = [], 0, [[] for _ in NAMES]
+        for kombi, saisons in self.data.items():
+            cars = {car for d in saisons.values() for car in d["autos"]}
+            if group not in (None, kombi[0]) or not all(w in " ".join([*kombi, *cars]).casefold() for w in words):
+                continue
+            season = self.listed(saisons)
+            if season is None:
+                small += period in (None, sz.ALLE, *saisons)
+                continue
+            d = saisons[season]
+            values = [pick(level, *choice) for level in d["stufen"]]
+            rows.append(dict(kombi=kombi, season=season, values=values, races=d["rennen"], cars=list(d["autos"])))
+            if values[-1]["n"] >= sz.MIN_ZEITEN:
+                for share, v in zip(shares, values):
+                    if v["n"] >= sz.MIN_ZEITEN:
+                        share.append((v["zeit"] / values[-1]["zeit"] - 1) * 100)
+        self.overview.show_rows(rows)
+        self.gaps.setText("Typischer Rückstand auf Alien:   " + "   ·   ".join(
+            f"{name} {dec(median(share), '+.1f')} %" for name, share in zip(NAMES[:-1], shares) if share) if shares[-1] else "")
+        self.gaps.setToolTip(f"Median über {len(shares[-1])} Kombinationen, bei denen die Stufe und Alien genug Fahrer haben")
+        self.found.setText(f"{len(rows)} Kombinationen" + (f"   ·   {small} weitere mit unter {sz.MIN_FAHRER} Fahrern" if small else ""))
+        self.show_detail()
+
+    def mark(self):
+        """Select the shown combination again after the list was rebuilt, the first one if it is gone."""
+        row = self.overview.find(self.current)
+        if row is None:
+            row, self.season = 0, None
+            self.current = self.overview.rows[0]["kombi"] if self.overview.rows else None
+        self.list.doItemsLayout()  # it scrolls no further than the old number of rows otherwise
+        self.list.setCurrentIndex(self.overview.index(row, 0))
+
+    # -------------------------------------------------------------- detail
+    def select(self, index, *_):
+        if index.isValid() and self.overview.rows[index.row()]["kombi"] != self.current:
+            self.current, self.season = self.overview.rows[index.row()]["kombi"], None
+            self.show_detail()
+
+    def pick_season(self, row, _):
+        self.season = self.order[row]
+        self.show_detail()
+
+    def show_detail(self):
+        kombi = self.current
+        for part in (self.about, self.chart, self.numbers, self.seasons, self.method):
+            part.setVisible(kombi is not None)
+        if kombi is None:
+            self.title.setText("Keine Kombination gefunden" if self.data else "")
+            return
+        saisons, choice = self.data[kombi], self.choice()
+        season = self.season if self.season in saisons else self.overview.rows[self.overview.find(kombi)]["season"]
+        d = saisons[season]
+        self.title.setText("   /   ".join(part for part in kombi if part))
+        dates = day(d["von"]) if d["von"] == d["bis"] else f"{day(d['von'])} bis {day(d['bis'])}"
+        self.about.setText("   ·   ".join([
+            "Alle Saisons" if season == sz.ALLE else f"Saison {season}", f"{count(d['rennen'])} Rennen, {dates}",
+            f"{count(d['fahrer'])} Fahrer", *([] if d["luft"] is None else [f"Luft {dec(d['luft'], '.0f')} °C"])]))
+        self.about.setToolTip("\n".join([
+            *(f"{n} × {name}" for name, n in d["serien"].items()),
+            *([f"{d['nass']} weitere wegen nasser Strecke weggelassen"] if d["nass"] else [])]))
+        self.chart.show_levels(d["stufen"], choice[0], [pick(level, *choice) for level in d["stufen"]])
+
+        put(self.numbers, [
+            [name, *(shown(level[key]) for key, _ in sz.ARTEN), *(clock(level[key]["top5"]) for key, _ in sz.ARTEN),
+             count(level["fahrer"]), count(level["splits"])] for name, level in zip(NAMES, d["stufen"])])
+        self.order = sorted(saisons, key=lambda s: (s != sz.ALLE, s), reverse=True)
+        put(self.seasons, [
+            [season_name(s), *(shown(pick(level, *choice)) for level in saisons[s]["stufen"]), count(saisons[s]["rennen"]),
+             "—" if saisons[s]["luft"] is None else dec(saisons[s]["luft"], ".0f")] for s in self.order])
+        self.seasons.setVisible(len(saisons) > 1)
+        self.seasons.selectRow(self.order.index(season))

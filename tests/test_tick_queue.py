@@ -1,7 +1,7 @@
 """Ticks that fall out of the reader's full queue are counted and placed, and
 no other thread ever sees a state in between.
 
-The queue is made a few ticks long. SessionTick runs 5 behind the sim's
+The queue is made a few ticks long. SessionTick runs 5 ahead of the sim's
 counter, so the two cannot be mixed up. Expected values are counted by hand."""
 import json
 import threading
@@ -36,7 +36,7 @@ def connect(reader, sim):
 
 
 def publish(sim, n):
-    sim.publish(n, sim.pack({'SessionTick': n - 5, 'SessionNum': 1}))
+    sim.publish(n, sim.pack({'SessionTick': n + 5, 'SessionNum': 1}))
 
 
 def feed(reader, sim, *published):
@@ -77,7 +77,7 @@ def test_an_overflow_across_batches_is_one_entry_at_the_next_drain(monkeypatch):
     assert reader.lost == 6 and reader.gaps == []
     ticks = reader.drain()
     assert numbers(ticks) == [16, 17, 18, 19]
-    first = {'tick': 16, 'lost': 6, 'time': ticks[0].time, 'session_tick': 11,
+    first = {'tick': 16, 'lost': 6, 'time': ticks[0].time, 'session_tick': 21,
              'session': 1, 'queue': True}
     assert reader.gaps == [first] and reader.lost == 6
     # Draining alone never counts, and neither does a queue with room.
