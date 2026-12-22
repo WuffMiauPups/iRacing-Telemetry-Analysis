@@ -48,10 +48,6 @@ def generate_session_summary(session_dir, lap_data, track_name='', session_type=
         # Clamp negative incidents to 0 (counter reset)
         if incidents < 0:
             incidents = 0
-        fuel = _safe_float(row.get('FuelUsed'))
-        # Clamp negative fuel to 0 (refueled)
-        if fuel < 0:
-            fuel = 0.0
 
         laps.append({
             'lap': lap_num,
@@ -59,7 +55,6 @@ def generate_session_summary(session_dir, lap_data, track_name='', session_type=
             'position': position,
             'pos_change': pos_change,
             'incidents': incidents,
-            'fuel_used': fuel,
             'avg_speed': _safe_float(row.get('AvgSpeed_kmh')),
             'max_speed': _safe_float(row.get('MaxSpeed_kmh')),
             'avg_throttle': _safe_float(row.get('AvgThrottle')),
@@ -88,10 +83,10 @@ def generate_session_summary(session_dir, lap_data, track_name='', session_type=
     total_positions_lost = sum(abs(l['pos_change']) for l in valid_laps if l['pos_change'] < 0)
     total_incidents = sum(l['incidents'] for l in laps)
 
-    # Fuel — only from valid laps (not reset laps)
-    fuel_laps = [l for l in valid_laps if l['fuel_used'] > 0]
-    total_fuel = sum(l['fuel_used'] for l in fuel_laps)
-    avg_fuel_per_lap = total_fuel / len(fuel_laps) if fuel_laps else 0
+    # Fuel — of the whole recording. Adding up the laps would miss the last,
+    # unfinished one, and not all of them were driven from line to line.
+    total_fuel = lap_data[0]['FuelTotal']
+    avg_fuel_per_lap = lap_data[0]['FuelPerLap']
 
     # --- Write summary text ---
     summary_path = os.path.join(session_dir, 'session_summary.txt')
@@ -172,7 +167,10 @@ def generate_session_summary(session_dir, lap_data, track_name='', session_type=
         f.write('  KRAFTSTOFF\n')
         f.write('-' * 60 + '\n')
         f.write(f'  Verbrauch gesamt:    {total_fuel:.2f} L\n')
-        f.write(f'  Verbrauch pro Runde: {avg_fuel_per_lap:.2f} L\n\n')
+        if avg_fuel_per_lap is not None:
+            f.write(f'  Verbrauch pro Runde: {avg_fuel_per_lap:.2f} L\n\n')
+        else:
+            f.write('  Verbrauch pro Runde: -- (keine ganze Runde)\n\n')
 
         f.write('-' * 60 + '\n')
         f.write('  GESCHWINDIGKEIT\n')

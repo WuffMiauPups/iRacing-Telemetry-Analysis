@@ -73,6 +73,11 @@ LAP_TIME_SETTLE_S = 5.0
 # unknown.
 LINE_PCT = 0.01
 
+# Only driven ticks are recorded. After a longer pause than this many seconds
+# the car was put on the track anew, or ticks were lost. What the fuel level
+# changed by meanwhile counts neither as burned nor as filled in.
+MAX_PAUSE_S = 1.0
+
 # Lap summary columns (one row per completed lap)
 LAP_COLUMNS = [
     'Lap',
@@ -98,6 +103,7 @@ class _LapAccumulator:
     from the previous one.
     """
     start_fuel: Optional[float] = None
+    refuelled: float = 0.0
     start_pos: Optional[int] = None
     start_incidents: int = 0
     last_gear: Optional[int] = None
@@ -108,6 +114,7 @@ class _LapAccumulator:
 
     def reset(self, start_fuel, start_pos, start_incidents, start_gear):
         self.start_fuel = start_fuel
+        self.refuelled = 0.0
         self.start_pos = start_pos
         self.start_incidents = start_incidents
         self.last_gear = start_gear
@@ -146,7 +153,8 @@ class DataLogger:
     - Position=0 means not classified (in pit/garage) — tracked but filtered in summary
     - Lap counter resets when returning to pit — uses continuous numbering
     - Incident counter can reset — clamps negative deltas to 0
-    - Fuel can increase on reset/refuel — clamps negative usage to 0
+    - Fuel can increase on refuel — a lap's usage leaves out what was filled in
+    - Fuel can increase on reset — clamps negative usage to 0
     """
 
     def __init__(self, session_dir):
@@ -186,6 +194,12 @@ class DataLogger:
         # Fuel at the line where this lap began, None if it is no whole lap.
         self._line_fuel = None
         self._prev_tick = None  # what _track_whole_lap saw last
+
+        # The same for the whole recording, which may cover several sessions,
+        # and every litre burned in it.
+        self._recorded_lap_fuel = []
+        self._fuel_burned = 0.0
+        self._prev_fuel = None  # what _track_fuel saw last
 
         self._tick_count = 0
         self._start_time = time.time()
@@ -273,6 +287,9 @@ class DataLogger:
         if self._tick_count % config.TICK_FLUSH_INTERVAL == 0:
             self._tick_file.flush()
 
+        self._track_fuel(conn.get('SessionNum'), conn.get('SessionTime') or 0,
+                         conn.get('FuelLevel'))
+
         # --- Detect new lap (handles iRacing lap counter resets) ---
         self._settle_pending_lap(last_lap, now)
 
@@ -305,6 +322,21 @@ class DataLogger:
         self._track_whole_lap(conn.get('SessionNum'), iracing_lap, pct,
                               conn.get('FuelLevel'), conn.get('OnPitRoad'))
 
+    def _track_fuel(self, session, session_time, fuel):
+        """Tell what the engine burned from what was filled in. A new session or
+        a car put back on the track is neither: the sim just sets a level."""
+        before = self._prev_fuel
+        self._prev_fuel = (session, session_time, fuel)
+        if before is None or before[2] is None or fuel is None:
+            return
+        if session != before[0] or not 0 <= session_time - before[1] <= MAX_PAUSE_S:
+            return
+        change = fuel - before[2]
+        if change > 0:
+            self._lap.refuelled += change
+        else:
+            self._fuel_burned -= change
+
     def _track_whole_lap(self, session, lap, pct, fuel, on_pit_road):
         """Collect the fuel of laps driven from line to line.
 
@@ -329,6 +361,7 @@ class DataLogger:
                        and prev_pct > 1 - LINE_PCT and pct < LINE_PCT)
             if at_line and self._line_fuel is not None:
                 self.whole_lap_fuel.append(self._line_fuel - fuel)
+                self._recorded_lap_fuel.append(self._line_fuel - fuel)
             self._line_fuel = fuel if at_line and not on_pit_road else None
 
     def _finalize_lap(self, current_pos, current_incidents, current_fuel,
@@ -348,12 +381,12 @@ class DataLogger:
         if start_pos and start_pos > 0 and current_pos and current_pos > 0:
             pos_change = start_pos - current_pos
 
-        # Fuel used — clamp to 0 if negative (refueled/reset)
+        # Fuel used — clamp to 0 if negative (reset)
         fuel_used = 0
         if lap.start_fuel is not None and current_fuel is not None:
-            fuel_used = lap.start_fuel - current_fuel
+            fuel_used = lap.start_fuel + lap.refuelled - current_fuel
             if fuel_used < 0:
-                fuel_used = 0  # Refueled — don't show negative
+                fuel_used = 0  # Reset to a higher level — don't show negative
 
         # Incidents — clamp to 0 if negative (counter reset)
         incidents_this_lap = 0
@@ -421,14 +454,22 @@ class DataLogger:
         self._write_pending_lap(None)
 
     def get_lap_data(self):
-        """Read back the lap summary data for session summary generation."""
+        """Read back the lap summary data for session summary generation.
+
+        The summary knows nothing but these rows, so each also carries the
+        fuel of the recording: 'FuelTotal', everything burned, and
+        'FuelPerLap', the mean of the whole laps (None without one).
+        """
         self._lap_file.flush()
+        whole = self._recorded_lap_fuel
+        fuel = {'FuelTotal': self._fuel_burned,
+                'FuelPerLap': sum(whole) / len(whole) if whole else None}
         laps = []
         try:
             with open(self._lap_path, 'r', encoding='utf-8') as f:
                 reader = csv.DictReader(f)
                 for row in reader:
-                    laps.append(row)
+                    laps.append({**row, **fuel})
         except Exception:
             pass
         return laps
