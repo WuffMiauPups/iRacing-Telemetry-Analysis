@@ -21,7 +21,7 @@ class Advisor:
         race, None while it is not known."""
         self.kind, self.hz = kind, hz
         self.session = self.live = None
-        self.leader = self.end = None  # `end`: the seconds from the last line to the leader's finish
+        self.leader = self.end = None  # `end`: laps and seconds from the last line to the leader's finish
         self.service = None  # what is chosen in the sim for the next stop
 
     def take(self, tick):
@@ -47,8 +47,8 @@ class Advisor:
                 self.leader = Leader(self.hz)
             self.leader.feed(tick)
             row = self.live.feed(values, tick.time)
-            if row:
-                self.end = self.leader.finish(row['remaining'])
+            if row:  # on pit road the own finish comes later by what is left of the stop
+                self.end = None if values['OnPitRoad'] else self.leader.finish(row['remaining'])
 
     def advice(self, now, capacity=None, reserve=0.0, refuel=None, cost=None, tyre_time=None):
         """The state at the last line crossing with its plan, as it is and
@@ -65,9 +65,11 @@ class Advisor:
         whether that is in `stop_time`: True with all four chosen in the sim,
         False with none, None where it is missing.
         `leader` is True where the leader is expected over the line for the
-        last time after the own car, which makes a lap more. Where a
+        last time after the own car and on a later lap, which makes a lap more.
+        On the same lap it would have been overtaken by then. Where a
         stop is to come or may be, that is left out: when the leader stops is not
-        known. If the fuel
+        known. It is left out at a line crossed on pit road too: how long the own
+        stop still takes is not known. If the fuel
         lasts for all laps but that one, the plan names a stop for it: a driver
         who leaves the stop out has that lap to do.
         """
@@ -91,7 +93,8 @@ class Advisor:
                                         cost, *settings, tyres=tyre_time if tyres else 0.0)
         first = plan(row['fuel'], row['per_lap'], laps, *settings)
         stopping = first['state'] != 'reicht' and refuel is not False
-        longer = self.end is not None and not stopping and laps * row['pace'] < self.end
+        longer = (self.end is not None and not stopping
+                  and laps < self.end[0] and laps * row['pace'] < self.end[1])
         if longer:
             laps += 1
             first = plan(row['fuel'], row['per_lap'], laps, *settings)
