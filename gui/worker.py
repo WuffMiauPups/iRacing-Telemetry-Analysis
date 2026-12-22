@@ -80,7 +80,13 @@ class TelemetryWorker(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._stop = False
+        # Reserve in litres and whether refuelling is allowed (None: not known).
+        # Set from the GUI thread as one value, like stop().
+        self.fuel_settings = (0.0, None)
+        self._clear()
 
+    def _clear(self):
+        """Everything that belongs to one session."""
         # Lazily created so a paused-not-connected state is possible.
         self.conn = None
         self.timing = None
@@ -91,10 +97,9 @@ class TelemetryWorker(QObject):
         self._display = None
         self.data_logger = None
         self.advisor = None
-        # Reserve in litres and whether refuelling is allowed (None: not known).
-        # Set from the GUI thread as one value, like stop().
-        self.fuel_settings = (0.0, None)
         self._fuel_error = None
+        self._place = (None, None)  # track and own car, as far as known
+        self._moved = False         # whether the sim is somewhere else by now
 
         self._track_name = 'Unknown'
         self._session_type = 'Session'
@@ -112,6 +117,14 @@ class TelemetryWorker(QObject):
     @Slot()
     def run(self):
         """Entry point posted by QThread.started. Runs until stop()."""
+        while True:
+            self._session()
+            if self._stop or not self._moved:
+                return
+            self._clear()
+
+    def _session(self):
+        """One session from the connection to its finished files."""
         try:
             self._setup()
             self._main_loop()
@@ -142,6 +155,7 @@ class TelemetryWorker(QObject):
             return
 
         _track_key = get_track_key(self.conn.weekend_info)
+        self._place = _track_key, _car(self.conn.driver_info or {})
         splits = load_sector_splits(_track_key) if _track_key else None
 
         self.timing = TimingMonitor(self.conn, sector_splits=splits)
@@ -199,7 +213,8 @@ class TelemetryWorker(QObject):
     def _shutdown(self):
         # Session summaries (mirrors main.py finally block).
         if self.data_logger is not None and self._session_dir is not None:
-            self._record_ticks()
+            if not self._moved:  # else they are ticks of the next session
+                self._record_ticks()
             try:
                 self.data_logger.flush_pending_lap()
                 lap_data = self.data_logger.get_lap_data()
@@ -227,10 +242,10 @@ class TelemetryWorker(QObject):
         disconnect_at = None  # set when iRacing drops; reset on reconnect
         while not self._stop:
             now = time.time()
-            self._record_ticks()
             try:
                 is_connected = self.conn.check_connection()
             except Exception:
+                self._record_ticks()
                 # If check_connection itself blows up, sleep briefly and retry.
                 time.sleep(0.5)
                 continue
@@ -239,6 +254,9 @@ class TelemetryWorker(QObject):
             if not is_connected:
                 if disconnect_at is None:
                     disconnect_at = now
+                    # What came before the break. Later ticks wait in the queue
+                    # until it is known where the sim is then.
+                    self._record_ticks()
                 elif (now - disconnect_at >= AUTO_FINALIZE_DISCONNECT_SEC
                       and self.data_logger is not None
                       and self.data_logger._continuous_lap > 0):
@@ -256,6 +274,12 @@ class TelemetryWorker(QObject):
                 print(f"[worker] iRacing reconnected after {now - disconnect_at:.0f}s.")
                 disconnect_at = None
 
+            if self._elsewhere():
+                print('[worker] Andere Strecke oder anderes Auto. Neue Session.')
+                self._moved = True
+                return  # run() finishes this session and begins the next
+            self._record_ticks()
+
             on_track = self.conn.get('IsOnTrack')
             on_track = bool(on_track) if on_track is not None else False
             player_idx = self.conn.get('PlayerCarIdx')
@@ -271,6 +295,17 @@ class TelemetryWorker(QObject):
             self.snapshot.emit(snap)
 
             time.sleep(config.TICK_RATE)
+
+    def _elsewhere(self):
+        """Whether track or own car are others than at the start of the session.
+
+        What cannot be read at the moment says nothing.
+        """
+        now = get_track_key(self.conn.weekend_info), _car(self.conn.driver_info or {})
+        moved = any(a and b and a != b for a, b in zip(self._place, now))
+        if not moved:
+            self._place = tuple(a or b for a, b in zip(self._place, now))
+        return moved
 
     def _sync_display(self):
         # Only the supported race gets the secondary, bounded consumer.
