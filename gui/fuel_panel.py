@@ -26,7 +26,8 @@ CAPTIONS = (('lap', 'STAND'), ('range', 'REICHWEITE'), ('rest', 'REST IM ZIEL'),
             ('extra', '+1 RUNDE'), ('stop', 'STOPP'))
 NOTHING = '—'
 UNTIMED = 'Boxenzeit nicht eingerechnet'
-TIMED = 'Boxenzeit {} s eingerechnet, ohne Reifenwechsel'
+TIMED = 'Boxenzeit {} s eingerechnet, {}'
+TYRES = {True: 'mit vier neuen Reifen', False: 'ohne Reifenwechsel', None: 'Zeit für die Reifen fehlt'}
 
 
 def texts(advice):
@@ -57,7 +58,8 @@ def texts(advice):
                 else f"Runde {advice['stop_from']}–{advice['stop_to']}")
         out['stop'] = (f"{first['stops']} · {laps} · +{dec(first['add'], '.1f')} l", 'warn')
     if extra['state'] in ('Reserve', 'fehlt'):  # a stop may be needed: is its time in the laps to go?
-        timed = UNTIMED if advice['stop_time'] is None else TIMED.format(dec(advice['stop_time'], '.0f'))
+        timed = UNTIMED if advice['stop_time'] is None else TIMED.format(
+            dec(advice['stop_time'], '.0f'), TYRES[advice['tyres']])
         out['note'] = ' · '.join(filter(None, (out['note'], timed)))
     return out
 

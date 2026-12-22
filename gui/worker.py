@@ -25,7 +25,7 @@ from telemetry.lap_analysis import generate_lap_analysis
 from telemetry.session_meta import write_session_meta
 from telemetry.session_history import get_track_pb
 from engineer.strategy.advice import Advisor
-from engineer.strategy.fuel import STOP_COST
+from engineer.strategy.fuel import STOP_COST, TYRE_TIME
 
 
 RACE_LOGS_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'race_logs')
@@ -360,8 +360,9 @@ class TelemetryWorker(QObject):
             capacity = (float(info.get('DriverCarFuelMaxLtr') or 0)
                         * float(info.get('DriverCarMaxFuelPct') or 0)) or None
             reserve, refuel = self.fuel_settings
-            cost = STOP_COST.get((_car(info), (self.conn.weekend_info or {}).get('TrackName')))
-            return self.advisor.advice(time.time(), capacity, reserve, refuel, cost)
+            car = _car(info)
+            cost = STOP_COST.get((car, (self.conn.weekend_info or {}).get('TrackName')))
+            return self.advisor.advice(time.time(), capacity, reserve, refuel, cost, TYRE_TIME.get(car))
         except Exception as e:
             message = f'{type(e).__name__}: {e}'
             if message != self._fuel_error:

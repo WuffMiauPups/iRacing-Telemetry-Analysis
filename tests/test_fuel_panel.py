@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from engineer.strategy.advice import FIELDS
-from tests.test_fuel_advice import fed
+from tests.test_fuel_advice import TICKED, fed, ticked
 from tests.test_fuel_replay import recording
 
 
@@ -73,7 +73,12 @@ def test_the_panel_names_the_time_of_the_stop(app, store):
     assert labels(panel) == {'lap': ('Runde 1 · 6,0 l', 'none'), 'range': ('3,0 R', 'none'),
                              'rest': ('-6,0 l · fehlt', 'bad'), 'extra': ('-8,0 l · fehlt', 'bad'),
                              'stop': ('1 · Runde 2–4 · +6,0 l', 'warn'),
-                             'note': 'Boxenzeit 21 s eingerechnet, ohne Reifenwechsel'}
+                             'note': 'Boxenzeit 21 s eingerechnet, Zeit für die Reifen fehlt'}
+    for flags, note in ((0x3F, 'Boxenzeit 31 s eingerechnet, mit vier neuen Reifen'), (0x30, 'Boxenzeit 21 s eingerechnet, ohne Reifenwechsel'),
+                        (0x3E, 'Boxenzeit 21 s eingerechnet, Zeit für die Reifen fehlt')):
+        advisor = fed(ticked(flags), upto=300, layout=TICKED)
+        panel.update_snapshot({'fuel_plan': advisor.advice(30.0, 30.0, 0.0, True, (15.0, 1.0), 10.0)})
+        assert labels(panel)['note'] == note
 
 
 def test_the_panel_shows_why_there_is_no_plan(app, store):

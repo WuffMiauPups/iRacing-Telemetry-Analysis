@@ -8,7 +8,8 @@ NO_RACE = 'kein Rennen'
 NO_LAP = 'Prognose ab der ersten Runde'
 NO_WHOLE_LAP = 'Prognose ab der ersten ganzen Runde'
 NOT_FALLING = 'keine Prognose: der Tank sinkt nicht'
-FIELDS = ('note', 'lap', 'fuel', 'per_lap', 'laps_left', 'plan', 'extra', 'rule', 'stop_from', 'stop_to', 'stop_time')
+FIELDS = ('note', 'lap', 'fuel', 'per_lap', 'laps_left', 'plan', 'extra', 'rule', 'stop_from', 'stop_to', 'stop_time', 'tyres')
+ALL_TYRES = 0xF  # irsdk_PitSvFlags: the four tyres to be changed at the next stop
 
 
 class Advisor:
@@ -17,6 +18,7 @@ class Advisor:
         race, None while it is not known."""
         self.kind, self.hz = kind, hz
         self.session = self.live = None
+        self.service = None  # what is chosen in the sim for the next stop
 
     def take(self, tick):
         """Every tick of the reader goes through here, on track or not.
@@ -26,6 +28,8 @@ class Advisor:
         values = sample(tick)
         if values is None or not values['SessionTick']:  # now and then an empty tick arrives
             return
+        if 'PitSvFlags' in tick.layout:
+            self.service = tick.layout.value(tick.data, 'PitSvFlags')
         number = values['SessionNum']
         if number != self.session:
             kind = self.kind(number)
@@ -36,7 +40,7 @@ class Advisor:
         if self.live:
             self.live.feed(values, tick.time)
 
-    def advice(self, now, capacity=None, reserve=0.0, refuel=None, cost=None):
+    def advice(self, now, capacity=None, reserve=0.0, refuel=None, cost=None, tyre_time=None):
         """The state at the last line crossing with its plan, as it is and
         with one lap more.
 
@@ -47,6 +51,9 @@ class Advisor:
         of lap `stop_to` at the latest. `cost` is what a stop costs with this
         car on this track; `stop_time` are the seconds taken off the race for
         the stops, None where the laps to go are those without a stop.
+        `tyre_time` is what four new tyres take with this car. `tyres` says
+        whether that is in `stop_time`: True with all four chosen in the sim,
+        False with none, None where it is missing.
         """
         out = dict.fromkeys(FIELDS)
         if self.live is None:
@@ -62,10 +69,13 @@ class Advisor:
                            NO_WHOLE_LAP if last.get('pit') or 'behind' in self.live.points[0] else NO_LAP)
             return out
         settings = capacity, reserve, refuel
+        chosen = None if self.service is None else self.service & ALL_TYRES
+        tyres = False if chosen == 0 else True if chosen == ALL_TYRES and tyre_time else None
         laps, seconds = laps_with_stops(row['fuel'], row['per_lap'], row['laps_left'], row['remaining'], row['pace'],
-                                        cost, *settings)
+                                        cost, *settings, tyres=tyre_time if tyres else 0.0)
         first = plan(row['fuel'], row['per_lap'], laps, *settings)
         out.update(per_lap=row['per_lap'], laps_left=laps, plan=first, rule=rule(refuel), stop_time=seconds,
+                   tyres=tyres,
                    extra=plan(row['fuel'], row['per_lap'], laps + 1, *settings))
         if first['stops']:
             out.update(stop_from=row['lap'] + first['earliest'], stop_to=row['lap'] + first['latest'])
