@@ -9,26 +9,27 @@ from PySide6.QtWidgets import QFrame, QLabel, QHBoxLayout, QVBoxLayout
 from PySide6.QtCore import Slot
 
 import config
+from gui.style import dec
 
 
 QSS = """
 QFrame#QualPanel {
-    border: 1px solid #1f3a5f;
-    background: #0d1b2a;
+    border: 1px solid #2b3541;
+    background: #151b23;
     border-radius: 8px;
 }
 QFrame#QualPanel[emphasized="true"] {
-    border: 3px solid #3a7bd5;
-    background: #0d2340;
+    border: 3px solid #88ad53;
+    background: #1c2924;
 }
 QLabel#QualCaption {
-    color: #7fb8e8;
-    font-size: 17px;
+    color: #a7b6c8;
+    font-size: 12px;
     font-weight: bold;
     letter-spacing: 2px;
 }
 QLabel#QualBest {
-    color: #00FF66;
+    color: #c0f55b;
     font-weight: bold;
 }
 QLabel#QualLast {
@@ -38,12 +39,12 @@ QLabel#QualLast {
 QLabel#QualDelta {
     font-weight: bold;
 }
-QLabel#QualDelta[sign="neg"] { color: #7cf38b; }
-QLabel#QualDelta[sign="pos"] { color: #ff8080; }
+QLabel#QualDelta[sign="neg"] { color: #c0f55b; }
+QLabel#QualDelta[sign="pos"] { color: #ff816f; }
 QLabel#QualDelta[sign="none"] { color: #aaa; }
 QLabel#QualSectors {
     color: #c8c8c8;
-    font-size: 19px;
+    font-size: 15px;
     font-weight: bold;
     letter-spacing: 1px;
 }
@@ -62,9 +63,9 @@ def _format_delta(d):
     if d is None:
         return ("--.--", "none")
     if abs(d) < 0.001:
-        return ("0.000", "none")
+        return ("0,000", "none")
     sign = "neg" if d < 0 else "pos"
-    return (f"{d:+.3f}", sign)
+    return (dec(d, "+.3f"), sign)
 
 
 class QualifyingPanel(QFrame):
@@ -75,8 +76,8 @@ class QualifyingPanel(QFrame):
         self.setStyleSheet(QSS)
 
         v = QVBoxLayout(self)
-        v.setContentsMargins(20, 16, 20, 18)
-        v.setSpacing(10)
+        v.setContentsMargins(18, 10, 18, 12)
+        v.setSpacing(4)
 
         cap = QLabel("BESTE RUNDE")
         cap.setObjectName("QualCaption")
@@ -103,7 +104,7 @@ class QualifyingPanel(QFrame):
 
         delta_box = QVBoxLayout()
         delta_box.setSpacing(2)
-        delta_cap = QLabel("DELTA")
+        delta_cap = QLabel("Δ ZUR BESTZEIT")
         delta_cap.setObjectName("QualCaption")
         delta_box.addWidget(delta_cap)
         self.delta_lbl = QLabel("--.--")
@@ -118,7 +119,16 @@ class QualifyingPanel(QFrame):
 
         self.sector_lbl = QLabel("S1 --.-    S2 --.-    S3 --.-")
         self.sector_lbl.setObjectName("QualSectors")
+        self.sector_lbl.setWordWrap(True)
         v.addWidget(self.sector_lbl)
+
+    def set_compact(self,compact):
+        for label,normal,small in ((self.best_lbl,config.GUI_QUAL_BEST_FONT_PX,42),
+                                   (self.last_lbl,config.GUI_QUAL_LAST_FONT_PX,24),
+                                   (self.delta_lbl,config.GUI_QUAL_DELTA_FONT_PX,24)):
+            size = min(normal,small) if compact else normal
+            label.setStyleSheet(f"font-size:{size}px")
+        self.layout().setSpacing(1 if compact else 4)
 
     @Slot(dict)
     def update_snapshot(self, snapshot):
@@ -142,7 +152,7 @@ class QualifyingPanel(QFrame):
 
         sectors = q.get('sectors_last') or []
         if sectors:
-            parts = [f"S{i+1} {s:.2f}s" for i, s in enumerate(sectors)]
+            parts = [f"S{i+1} {dec(s, '.2f')}s" for i, s in enumerate(sectors)]
             self.sector_lbl.setText("    ".join(parts))
         else:
             self.sector_lbl.setText("S1 --.-    S2 --.-    S3 --.-")

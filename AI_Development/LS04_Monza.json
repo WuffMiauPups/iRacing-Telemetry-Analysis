@@ -1,0 +1,30 @@
+{
+  "source_tick": 161460,
+  "track": "monza full",
+  "car": "Ferrari 296 GT3",
+  "entry": 0.89548,
+  "lane_end": 0.057639528065919876,
+  "points": {
+    "B": {
+      "share": 0.07502762245273589,
+      "metres_after_lane": 99.99545319970156,
+      "normal": 17.795143378184775,
+      "clean": 16,
+      "passage": 49.95263148940194,
+      "loss": 32.15748811121716
+    },
+    "C": {
+      "share": 0.14458,
+      "metres_after_lane": 499.9772659985079,
+      "normal": 23.443308133366713,
+      "clean": 16,
+      "passage": 57.471375875415106,
+      "loss": 34.02806774204839
+    }
+  },
+  "standing": 13.75,
+  "tyres": [],
+  "litres": 32.0,
+  "rate": 2.595,
+  "observations": 1
+}

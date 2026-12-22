@@ -299,16 +299,16 @@ def build_sector_figure(laps_sectors, lap_times, best_lap,
                 matrix[r, c] = t - sector_best[c]
 
     if figure is None:
-        figure = Figure(figsize=(18, max(4, 0.3 * n_laps + 2)), facecolor='#1a1a2e')
+        figure = Figure(figsize=(18, max(4, 0.3 * n_laps + 2)), facecolor='#10161e')
     else:
         figure.clear()
-        figure.patch.set_facecolor('#1a1a2e')
+        figure.patch.set_facecolor('#10161e')
 
     ax = figure.add_subplot(111)
-    ax.set_facecolor('#16213e')
+    ax.set_facecolor('#151d27')
 
     cmap = _mpl.cm.RdYlGn_r.copy()
-    cmap.set_bad(color='#333333')
+    cmap.set_bad(color='#344252')
     vmax = np.nanpercentile(matrix, 95) if np.any(~np.isnan(matrix)) else 1.0
     im = ax.imshow(np.ma.masked_invalid(matrix), aspect='auto', cmap=cmap,
                    vmin=0, vmax=max(vmax, 0.1), interpolation='nearest')
@@ -335,7 +335,7 @@ def build_sector_figure(laps_sectors, lap_times, best_lap,
                   color='white', fontsize=11)
     ax.set_ylabel('Runde', color='white', fontsize=11)
     for spine in ax.spines.values():
-        spine.set_color('#333333')
+        spine.set_color('#344252')
 
     title = 'Mini-Sektor Delta zur Sektor-Bestzeit [s]'
     if theoretical_best_total is not None:
@@ -344,7 +344,7 @@ def build_sector_figure(laps_sectors, lap_times, best_lap,
 
     cbar = figure.colorbar(im, ax=ax, shrink=0.8)
     cbar.ax.yaxis.set_tick_params(color='white')
-    cbar.outline.set_edgecolor('#333333')
+    cbar.outline.set_edgecolor('#344252')
     for lbl in cbar.ax.get_yticklabels():
         lbl.set_color('white')
 
@@ -352,7 +352,7 @@ def build_sector_figure(laps_sectors, lap_times, best_lap,
         donor_str = 'Sektor-Donors: ' + ' '.join(
             f'S{i+1}=R{d}' if d is not None else f'S{i+1}=—'
             for i, d in enumerate(donor_laps))
-        figure.text(0.01, 0.01, donor_str, color='#888888',
+        figure.text(0.01, 0.01, donor_str, color='#a2b1c4',
                      fontsize=7, family='monospace')
 
     figure.tight_layout()

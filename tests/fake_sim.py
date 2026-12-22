@@ -3,7 +3,7 @@ import struct
 
 import numpy as np
 
-KINDS = {'?': 1, 'i': 2, 'f': 4, 'd': 5}
+KINDS = {'?': 1, 'i': 2, 'I': 3, 'f': 4, 'd': 5}
 
 
 class FakeSim:

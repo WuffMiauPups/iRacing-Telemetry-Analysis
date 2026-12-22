@@ -1,6 +1,7 @@
 """PySide6 unified GUI entry point.
 
-Launches a QMainWindow with four tabs:
+Launches a QMainWindow with five tabs:
+  - Strategy: read-only Monza race view and offline replay.
   - Live: connects to iRacing via TelemetryWorker; shows timing, qualifying,
     pit, tyres, and the live track map (previously a separate Tk window).
   - Data Center: imports disk telemetry and compares setups.
@@ -18,7 +19,9 @@ from PySide6.QtWidgets import QApplication, QMainWindow, QTabWidget
 from PySide6.QtCore import Qt, QThread
 
 import config
+from gui.style import apply_theme, Shell
 from gui.live_tab import LiveTab
+from gui.strategy_tab import StrategyTab
 from gui.analyze_tab import AnalyzeTab
 from gui.compare_tab import CompareTab
 from gui.worker import TelemetryWorker
@@ -31,11 +34,12 @@ RACE_LOGS_DIR = os.path.join(os.path.dirname(__file__), 'race_logs')
 class MainWindow(QMainWindow):
     def __init__(self, offline=False):
         super().__init__()
+        apply_theme()
         self.setWindowTitle("iRacing Telemetry 2.0")
         self.resize(config.GUI_WINDOW_W, config.GUI_WINDOW_H)
 
         self.tabs = QTabWidget()
-        self.setCentralWidget(self.tabs)
+
 
         self.live_tab = LiveTab()
         self.analyze_tab = AnalyzeTab(RACE_LOGS_DIR)
@@ -46,7 +50,16 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.compare_tab, "Compare")
         self.garage_tab = GarageTab(RACE_LOGS_DIR)
         self.tabs.addTab(self.garage_tab, "Data Center")
+        self.strategy_tab = StrategyTab(offline=offline)
+        self.tabs.addTab(self.strategy_tab, "Strategie")
+        self.analyze_tab.bind_catalogue(self.garage_tab)
 
+        self.shell = Shell(self,self.tabs,offline)
+        self.setCentralWidget(self.shell)
+        if not offline:
+            self.garage_tab.reloaded.connect(self.refresh_recent)
+            self.live_tab.standby.requested.connect(self.open_recording)
+            self.refresh_recent()
         self.thread = None
         if offline:
             self.tabs.setCurrentWidget(self.garage_tab)
@@ -57,9 +70,19 @@ class MainWindow(QMainWindow):
         self.thread.setObjectName("TelemetryThread")
         self.worker = TelemetryWorker()
         self.worker.moveToThread(self.thread)
+        self.live_tab.fuel_panel.bind(self.worker)
         self.thread.started.connect(self.worker.run)
         self.worker.snapshot.connect(self.live_tab.on_snapshot, Qt.QueuedConnection)
+        self.worker.snapshot.connect(self.strategy_tab.on_snapshot, Qt.QueuedConnection)
+        self.worker.snapshot.connect(self.shell.update_status, Qt.QueuedConnection)
         self.thread.start()
+
+    def refresh_recent(self):
+        self.live_tab.standby.populate(self.garage_tab.records)
+
+    def open_recording(self,path):
+        self.garage_tab.open_recording(path)
+        self.tabs.setCurrentWidget(self.garage_tab)
 
     def closeEvent(self, event):
         self.garage_tab.shutdown()

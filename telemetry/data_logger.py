@@ -67,6 +67,12 @@ TICK_COLUMNS = [
 # changes, or for at most this many seconds.
 LAP_TIME_SETTLE_S = 5.0
 
+# The last tick before the start/finish line and the first one after it must
+# be this close to it (share of a lap). A car moves far less than that in one
+# tick; a wider step is a hole in the recording, and the fuel at the line is
+# unknown.
+LINE_PCT = 0.01
+
 # Lap summary columns (one row per completed lap)
 LAP_COLUMNS = [
     'Lap',
@@ -174,6 +180,12 @@ class DataLogger:
         self._pending_lap = None
         # CarIdxLastLapTime as of the previous tick.
         self._prev_last_lap_time = None
+
+        # Litres used in each whole lap of the current session, oldest first.
+        self.whole_lap_fuel = []
+        # Fuel at the line where this lap began, None if it is no whole lap.
+        self._line_fuel = None
+        self._prev_tick = None  # what _track_whole_lap saw last
 
         self._tick_count = 0
         self._start_time = time.time()
@@ -289,6 +301,35 @@ class DataLogger:
         # Accumulate per-lap stats
         self._lap.record(speed * 3.6 if speed else None, throttle, brake, gear)
         self._prev_last_lap_time = last_lap
+
+        self._track_whole_lap(conn.get('SessionNum'), iracing_lap, pct,
+                              conn.get('FuelLevel'), conn.get('OnPitRoad'))
+
+    def _track_whole_lap(self, session, lap, pct, fuel, on_pit_road):
+        """Collect the fuel of laps driven from line to line.
+
+        The line counts as crossed when the lap counter goes up by one right
+        there; the counter also changes on the grid and can jump back. Pit
+        road, a rising fuel level or an unknown value spoil the lap.
+        """
+        tick = (session, lap, pct, fuel, on_pit_road)
+        before, self._prev_tick = self._prev_tick, tick
+        if before is None or session != before[0]:
+            self.whole_lap_fuel = []
+            self._line_fuel = None
+            return
+        if None in before or None in tick:
+            self._line_fuel = None
+            return
+        _, prev_lap, prev_pct, prev_fuel, _ = before
+        if on_pit_road or fuel > prev_fuel:
+            self._line_fuel = None
+        if lap != prev_lap:
+            at_line = (lap == prev_lap + 1
+                       and prev_pct > 1 - LINE_PCT and pct < LINE_PCT)
+            if at_line and self._line_fuel is not None:
+                self.whole_lap_fuel.append(self._line_fuel - fuel)
+            self._line_fuel = fuel if at_line and not on_pit_road else None
 
     def _finalize_lap(self, current_pos, current_incidents, current_fuel,
                       stale_lap_time, now):

@@ -213,21 +213,12 @@ def main():
 
                         # Pit / fuel calculation
                         try:
-                            lap_history = data_logger.get_lap_data() or []
-                            fuel_used_history = []
-                            for r in lap_history:
-                                try:
-                                    v = float(r.get('FuelUsed') or 0)
-                                except (TypeError, ValueError):
-                                    v = 0
-                                if v > 0:
-                                    fuel_used_history.append(v)
                             display_cache['pit_data'] = compute_pit_window(
                                 fuel_level=conn.get('FuelLevel'),
                                 fuel_use_per_hour=conn.get('FuelUsePerHour'),
                                 last_lap_time=conn.get('LapLastLapTime') or
                                               (timing_data.get('player', {}) or {}).get('last_lap'),
-                                lap_fuel_history=fuel_used_history,
+                                lap_fuel_history=data_logger.whole_lap_fuel,
                                 fuel_kg_per_liter=(conn.driver_info or {}).get(
                                     'DriverCarFuelKgPerLtr'),
                             )

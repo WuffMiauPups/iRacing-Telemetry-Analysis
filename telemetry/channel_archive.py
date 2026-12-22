@@ -129,9 +129,9 @@ class ChannelArchive(Mapping):
             self._cache[name] = self._load([name], 0, self._parts[-1][2])[name]
         return self._cache[name]
 
-    def window(self, start, stop):
-        """Every channel for the samples [start, stop)."""
-        return self._load(self, start, stop)
+    def window(self, start, stop, names=None):
+        """Every channel, or those of `names`, for the samples [start, stop)."""
+        return self._load(self if names is None else names, start, stop)
 
     def _load(self, names, start, stop):
         pieces = {name: [] for name in names}

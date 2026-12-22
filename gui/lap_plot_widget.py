@@ -35,13 +35,13 @@ from telemetry.lap_data import (
     find_best_lap,
     get_lap_times,
 )
-from telemetry.mini_sectors import lap_time_curve
+from gui.chart_style import caption, position_times
 from telemetry.variance_analysis import detect_brake_zones
 
 
-BEST_COLOR = '#00FF66'
-BG_FIG = '#1a1a2e'
-BG_AX = '#16213e'
+BEST_COLOR = '#c0f55b'
+BG_FIG = '#10161e'
+BG_AX = '#151d27'
 
 # Points per lap and channel. At 60 Hz a lap has roughly 6000 samples; this
 # keeps about one point per metre without making zooming sluggish.
@@ -92,11 +92,16 @@ class LapPlotWidget(QWidget):
         self.reset_btn.clicked.connect(self.reset_zoom)
         bar.addWidget(self.reset_btn)
         hint = QLabel(ZOOM_HINT)
-        hint.setStyleSheet('color: #888888; font-size: 11px;')
-        bar.addWidget(hint, 1, Qt.AlignRight)
+        hint.setStyleSheet('color: #a2b1c4; font-size: 11px;')
+        self.zone_combo.setToolTip(ZOOM_HINT)
+        hint.setWordWrap(True)
+        hint.setMinimumWidth(60)
+        bar.addWidget(hint, 1)
         layout.addLayout(bar)
 
         self.figure = Figure(facecolor=BG_FIG)
+        self.figure.text(.5,.53,"Runden vergleichen",ha="center",color="#eef3fa",fontsize=17,weight="bold")
+        self.figure.text(.5,.46,"Wähle links eine Aufzeichnung mit Runden.",ha="center",color="#9cabbc",fontsize=11)
         self.canvas = FigureCanvas(self.figure)
         self.toolbar = NavigationToolbar(self.canvas, self)
         layout.addWidget(self.toolbar)
@@ -137,23 +142,44 @@ class LapPlotWidget(QWidget):
         """
         laps_raw, lap_meta, _ = load_with_metadata(_csv_path(session_dir))
         valid = drop_fragments(laps_raw, lap_meta)
+        return self.load_laps(valid,get_lap_times(session_dir))
+
+    def clear_laps(self,message=""):
+        self.figure.clear()
+        self._legend = None
+        self._legend_to_lap.clear()
+        self._axes.clear()
+        self._first_ax = None
+        self._plot_data.clear()
+        self._lines_by_lap.clear()
+        self._set_zones(None)
+        if message:
+            self.figure.text(.5,.5,message,ha="center",color="#b4c1d1")
+        self.canvas.draw_idle()
+
+    def load_laps(self,valid,lap_times,skipped=None):
+        self.clear_laps()
         if not valid:
+            self.figure.text(.5,.5,"Keine darstellbaren Fahrdaten",ha="center",color="#b4c1d1")
+            self.canvas.draw_idle()
             return None
 
         lap_nums = sorted(valid.keys())
-        lap_times = get_lap_times(session_dir)
-        best_lap = find_best_lap({k: v for k, v in lap_times.items() if k in valid})
-        if best_lap is None and lap_nums:
+        best_lap = find_best_lap({k:v for k,v in lap_times.items()
+                                  if k in valid and k not in (skipped or {})})
+        if best_lap is None and lap_nums and skipped is None:
             best_lap = lap_nums[0]
 
         colors = self._assign_colors(lap_nums, best_lap)
-        self._set_zones(valid.get(best_lap))
+        self.lap_colors = colors
+        self._set_zones(valid.get(best_lap) or valid[lap_nums[0]])
         self._render(valid, lap_nums, lap_times, best_lap, colors)
 
         return {
             'lap_nums': lap_nums,
             'lap_times': lap_times,
             'best_lap': best_lap,
+            'skipped': skipped or {},
         }
 
     def set_lap_visible(self, lap_num, visible):
@@ -412,8 +438,8 @@ class LapPlotWidget(QWidget):
         main_channels = [c for c in CHANNELS if c[0] != 'LapDeltaToBestLap']
         n = len(main_channels) + 1  # + delta panel
 
-        gs = self.figure.add_gridspec(n, 1, hspace=0.12, left=0.065,
-                                      right=0.99, top=0.985, bottom=0.065)
+        gs = self.figure.add_gridspec(n, 1, hspace=.22, left=.145,
+                                      right=.985, top=.977, bottom=.105)
 
         first_ax = None
         for idx, (col, name, unit, inv) in enumerate(main_channels):
@@ -430,7 +456,7 @@ class LapPlotWidget(QWidget):
                 line, = ax.plot(
                     pcts, vals,
                     color=colors[lap],
-                    linewidth=2.5 if is_best else 0.9,
+                    linewidth=1.65 if is_best else 1.0,
                     alpha=1.0 if is_best else 0.55,
                     zorder=10 if is_best else 2,
                     label=self._lap_label(lap, lap_times.get(lap), is_best),
@@ -439,17 +465,16 @@ class LapPlotWidget(QWidget):
 
             if inv:
                 ax.invert_yaxis()
-            unit_str = f' [{unit}]' if unit else ''
-            ax.set_ylabel(f'{name}{unit_str}', color='white', fontsize=8, fontweight='bold')
+            caption(ax,name,unit)
             # Position labels live on the delta panel at the bottom only.
             ax.tick_params(labelbottom=False)
 
             # Legend on the first subplot only.
-            if idx == 0:
+            if idx == 0 and len(lap_nums)<=3:
                 leg = ax.legend(
                     loc='upper right', fontsize=7,
                     ncol=min(len(lap_nums), 5),
-                    facecolor=BG_FIG, edgecolor='#333333', labelcolor='white',
+                    facecolor=BG_FIG, edgecolor='#344252', labelcolor='white',
                 )
                 if leg is not None:
                     self._legend = leg
@@ -463,7 +488,7 @@ class LapPlotWidget(QWidget):
         # Delta panel — time delta to best lap, from the sim's lap clock.
         delta_ax = self.figure.add_subplot(gs[n - 1, 0], sharex=first_ax)
         self._style_axes(delta_ax)
-        delta_ax.set_ylabel('Delta zu Best [s]', color='white', fontsize=8, fontweight='bold')
+        caption(delta_ax,"Δ Bestzeit","s")
         delta_ax.set_xlabel('Streckenposition [%]', color='white', fontsize=10)
         delta_ax.axhline(0, color=BEST_COLOR, linewidth=1.5, linestyle='--', alpha=0.7)
         self._axes['_delta'] = delta_ax
@@ -503,7 +528,7 @@ class LapPlotWidget(QWidget):
         best_time = self._time_on_grid(laps_data[best_lap], lap_times.get(best_lap), grid)
         if best_time is None:
             ax.text(0.5, 0.5, 'Keine Zeitdaten für die Bestrunde',
-                    color='#888888', ha='center', va='center',
+                    color='#a2b1c4', ha='center', va='center',
                     transform=ax.transAxes, fontsize=9)
             return
 
@@ -523,16 +548,7 @@ class LapPlotWidget(QWidget):
             )
             self._register_line(ax, lap, line, grid, delta)
 
-    @staticmethod
-    def _time_on_grid(lap_ticks, lap_time, grid_pct):
-        """Elapsed lap time (s) at each grid position (%); NaN where the lap
-        has no data. None if the lap has no usable lap clock."""
-        pcts, seconds = lap_time_curve(lap_ticks, lap_time=lap_time)
-        if pcts is None:
-            return None
-        if pcts[0] > 0.0 and pcts[-1] < 1.0:
-            return None  # clock not tied to the S/F line: not comparable
-        return np.interp(grid_pct / 100.0, pcts, seconds, left=np.nan, right=np.nan)
+    _time_on_grid = staticmethod(position_times)
 
     @staticmethod
     def _style_axes(ax):
@@ -540,7 +556,7 @@ class LapPlotWidget(QWidget):
         ax.tick_params(colors='white', labelsize=8)
         ax.grid(True, alpha=0.15, color='white')
         for spine in ax.spines.values():
-            spine.set_color('#333333')
+            spine.set_color('#344252')
 
     @staticmethod
     def _lap_label(lap_num, lt, is_best):

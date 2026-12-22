@@ -41,7 +41,8 @@ def metadata(raw):
     result["sessions"] = [s.strip(' " ') for s in re.findall(
         r"^ +SessionType: *([^\r\n]*)", header, re.M)]
     idx = info.get("DriverCarIdx", "").strip()
-    drivers = re.split(r"^ *- CarIdx: *", header, flags=re.M)
+    # Results in SessionInfo list cars the same way, so look in DriverInfo only.
+    drivers = re.split(r"^ *- CarIdx: *", header.partition("\nDriverInfo:")[2] or header, flags=re.M)
     for driver in drivers[1:]:
         if driver.partition("\n")[0].strip() == idx:
             for k in ("CarPath", "CarScreenName"):
@@ -62,7 +63,7 @@ def metadata(raw):
         if not v:
             stack.append((indent, k))
         elif is_setting(k):
-            values[" / ".join([n for _, n in stack]+[k])] = v[:120]
+            values[" / ".join([n for _, n in stack]+[k])] = v
     result["setup"] = values
     return result
 
@@ -158,6 +159,9 @@ def session_metadata(path):
     for k,v in info.get("recording_context",{}).items():
         if k.startswith(("DriverSetup","Track","BuildVersion","DriverCarVersion")):
             meta[k] = str(v)
+    history = path.with_name("setup_history.jsonl")
+    if history.exists():
+        meta["history"] = [json.loads(line) for line in history.read_text(encoding="utf-8").splitlines() if line.strip()]
     return meta
 
 
