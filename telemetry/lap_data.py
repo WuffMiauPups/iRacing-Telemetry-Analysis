@@ -25,12 +25,14 @@ CHANNELS = [
 RESAMPLE_POINTS = 2000
 
 # SessionFlags bits: prefer irsdk.Flags; hard-coded fallback (verified 2026-04).
+# The start lights go to green in races only; the green flag is also shown to a
+# car on its qualifying laps.
 try:
     from irsdk import Flags as _IRFlags
-    FLAG_GREEN = _IRFlags.green
+    FLAG_START_GO = _IRFlags.start_go
     FLAG_CHECKERED = _IRFlags.checkered
 except Exception:
-    FLAG_GREEN = 0x00000004
+    FLAG_START_GO = 0x80000000
     FLAG_CHECKERED = 0x00000001
 
 
@@ -78,7 +80,7 @@ def load_and_group_laps(csv_path):
 
 
 def load_with_metadata(csv_path):
-    """Load + group laps; also return per-lap metadata and race-flag bounds.
+    """Load + group laps; also return per-lap metadata and race bounds.
 
     Returns (laps, lap_meta, race_bounds):
       laps         dict lap_num -> list of (pct, values) sorted by pct. Each
@@ -86,18 +88,20 @@ def load_with_metadata(csv_path):
                    used by mini_sectors / variance_analysis / viewers:
                    LapCurrentLapTime, LatAccel, LonAccel, SteeringWheelTorque.
       lap_meta     dict lap_num -> {'on_pit_road': bool,
-                                    'start_session_time', 'end_session_time'}
-      race_bounds  (first_green_session_time, first_checkered_session_time)
-                   or (None, None) if the flags never fire.
+                                    'start_session_time', 'end_session_time',
+                                    'session': index into race_bounds}
+      race_bounds  one [starting lap, finishing lap] per session of the
+                   recording; None for a start or a checkered flag not seen.
     """
     laps = defaultdict(list)
     lap_meta = defaultdict(lambda: {
         'on_pit_road': False,
         'start_session_time': None,
         'end_session_time': None,
+        'session': None,
     })
-    first_green_st = None
-    first_checkered_st = None
+    race_bounds = []
+    last_session = None  # SessionNum and SessionTime of the row before
 
     with open(csv_path, 'r', encoding='utf-8') as f:
         reader = csv.DictReader(f)
@@ -109,21 +113,40 @@ def load_with_metadata(csv_path):
             flags_raw = safe_float(row.get('SessionFlags'))
             on_pit = safe_bool(row.get('OnPitRoad'))
 
+            if lap is None or pct is None:
+                continue
+            lap = int(lap)
+
+            # Older recordings have no SessionNum, but SessionTime starts anew
+            # with every session.
+            session = (row.get('SessionNum'), session_time or 0)
+            if (last_session is None or session[0] != last_session[0]
+                    or session[1] < last_session[1]):
+                bounds = [None, None]
+                race_bounds.append(bounds)
+                in_starting_lap = False
+                last_pct = pct
+            last_session = session
+
             # Race-bound detection uses ALL rows; flags are valid even when
             # the player is stationary (pit box, grid, etc.).
-            if session_time is not None and flags_raw is not None:
-                flags_int = int(flags_raw)
-                if first_green_st is None and (flags_int & FLAG_GREEN):
-                    first_green_st = session_time
-                if first_checkered_st is None and (flags_int & FLAG_CHECKERED):
-                    first_checkered_st = session_time
+            flags_int = int(flags_raw or 0)
+            if bounds[0] is None and flags_int & FLAG_START_GO:
+                bounds[:] = [lap, None]
+                in_starting_lap = True
+            if in_starting_lap:
+                # At green the car is near the line, on either side of it and
+                # moving or still on the grid. The lap counter may go up once
+                # more; the lap it is in half-way round is the first of the race.
+                bounds[0] = lap
+                in_starting_lap = not last_pct < 0.5 <= pct
+            if bounds[1] is None and flags_int & FLAG_CHECKERED:
+                bounds[1] = lap
+            last_pct = pct
 
-            if lap is None or pct is None or pct < 0:
-                continue
-            if speed < 5:
+            if pct < 0 or speed < 5:
                 continue
 
-            lap = int(lap)
             values = {}
             for col, _, _, _ in CHANNELS:
                 val = safe_float(row.get(col))
@@ -141,6 +164,7 @@ def load_with_metadata(csv_path):
             laps[lap].append((pct, values))
 
             meta = lap_meta[lap]
+            meta['session'] = len(race_bounds) - 1
             if on_pit is True:
                 meta['on_pit_road'] = True
             if session_time is not None:
@@ -152,7 +176,7 @@ def load_with_metadata(csv_path):
     for lap_num in laps:
         laps[lap_num].sort(key=lambda x: x[0])
 
-    return dict(laps), dict(lap_meta), (first_green_st, first_checkered_st)
+    return dict(laps), dict(lap_meta), race_bounds
 
 
 def drop_fragments(laps, lap_meta):
@@ -171,9 +195,10 @@ def drop_fragments(laps, lap_meta):
 def filter_laps(laps, lap_meta, race_bounds, session_type, include_all=False):
     """Drop outlap/inlap/start/finish laps based on OnPitRoad + SessionFlags.
 
-    Green/checkered are only reliable in Race sessions; in Practice/Qualifying
-    the checkered bit fires for non-finish reasons, so we ignore flags outside
-    Race and fall back to 'drop first lap only'.
+    `session_type` is the type the recording began with. A race that follows in
+    the same recording is recognised by its start lights. In Practice/Qualifying
+    the checkered bit fires for non-finish reasons, so we ignore it there and
+    fall back to 'drop first lap only'.
 
     Returns (filtered_laps_dict, reasons_dict: lap_num -> reason_skipped).
     """
@@ -181,45 +206,30 @@ def filter_laps(laps, lap_meta, race_bounds, session_type, include_all=False):
     if include_all:
         return dict(laps), reasons
 
-    green_st, checkered_st = race_bounds
     is_race = (session_type or '').lower().startswith('race')
-    if not is_race:
-        green_st = None
-        checkered_st = None
-
-    # "Starting lap" = first full lap whose start is >= green flag time.
-    starting_lap = None
-    if green_st is not None:
-        candidates = [ln for ln in laps
-                      if (lap_meta.get(ln, {}).get('start_session_time') is not None
-                          and lap_meta[ln]['start_session_time'] >= green_st)]
-        if candidates:
-            starting_lap = min(candidates)
-
     first_lap_fallback = min(laps.keys()) if laps else None
 
     kept = {}
     for lap_num, ticks in laps.items():
-        meta = lap_meta.get(lap_num, {})
-        if meta.get('on_pit_road'):
+        meta = lap_meta[lap_num]
+        if meta['on_pit_road']:
             reasons[lap_num] = 'pit (out/in lap)'
             continue
 
-        end_st = meta.get('end_session_time')
-        start_st = meta.get('start_session_time')
-
-        if green_st is not None and end_st is not None and end_st <= green_st:
+        starting_lap, finishing_lap = race_bounds[meta['session']]
+        if starting_lap is not None and lap_num < starting_lap:
             reasons[lap_num] = 'before green flag'
             continue
-        if starting_lap is not None and lap_num == starting_lap:
+        if lap_num == starting_lap:
             reasons[lap_num] = 'starting lap (first after green)'
             continue
-        if checkered_st is not None and end_st is not None and end_st > checkered_st:
+        in_race = is_race or starting_lap is not None
+        if in_race and finishing_lap is not None and lap_num >= finishing_lap:
             reasons[lap_num] = 'finishing lap (spans/after checkered)'
             continue
 
         # Non-Race fallback: drop only the very first lap (outlap/warmup).
-        if not is_race and lap_num == first_lap_fallback:
+        if not in_race and lap_num == first_lap_fallback:
             reasons[lap_num] = 'first lap of session (no flag data)'
             continue
 

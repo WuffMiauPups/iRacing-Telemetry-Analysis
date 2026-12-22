@@ -109,9 +109,10 @@ sectors across all accepted laps.
 `telemetry/lap_data.py:filter_laps` drops:
 
 - Any lap with `OnPitRoad == True` at any tick (outlap / inlap / pit).
-- **Race sessions**: laps entirely before green flag, the first lap after
-  green (rolling-start artifacts), and laps that span or start after the
-  checkered flag. Green / checkered detected via `SessionFlags`.
+- **Races**, also one that follows in the same recording: laps before the
+  start, the first lap of the race (rolling-start artifacts), and laps that
+  span or start after the checkered flag. The start lights and the checkered
+  flag are taken from `SessionFlags`.
 - **Practice / Qualifying**: just the first lap (flags unreliable).
 
 ### Brake / throttle / steering variance
