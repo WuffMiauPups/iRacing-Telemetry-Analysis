@@ -9,16 +9,16 @@ import pytest
 
 from engineer.replay.fuel import replay
 from engineer.strategy.fuel import table
-from engineer.strategy.live import (FINISHED, FIXED, LIMIT, NO_DATA, REFUELLED, STALE, WAITING,
+from engineer.strategy.live import (FINISHED, LIMIT, NO_DATA, REFUELLED, STALE, WAITING,
                                     LiveFuel, sample)
 from telemetry.tick_source import BufferRing
 from tests.fake_sim import FakeSim
-from tests.test_fuel_replay import (CROSSINGS, FORECAST, HZ, back_over_the_line, past_the_line, pit_stop, recording,
-                                    started_again)
+from tests.test_fuel_replay import (CROSSINGS, FORECAST, HZ, back_over_the_line, over_laps, past_the_line, pit_stop,
+                                    recording, started_again)
 
 LAYOUT = {'SessionTick': ('i', 1), 'SessionNum': ('i', 1), 'SessionState': ('i', 1),
           'SessionFlags': ('I', 1), 'LapDistPct': ('f', 1), 'FuelLevel': ('f', 1),
-          'OnPitRoad': ('?', 1), 'SessionTimeRemain': ('d', 1), 'SessionLapsTotal': ('i', 1),
+          'OnPitRoad': ('?', 1), 'SessionTimeRemain': ('d', 1), 'SessionLapsRemainEx': ('i', 1),
           'IsOnTrack': ('?', 1)}
 
 
@@ -140,6 +140,11 @@ def variants():
     data = recording()
     data['SessionState'][300:303] = 0
     yield 'a state that is not known', data
+    yield 'over a number of laps', over_laps(recording())
+    yield 'over a number of laps, green past the line', over_laps(past_the_line())
+    data = over_laps(recording())
+    data['SessionLapsRemainEx'][900:] += 2
+    yield 'two laps added in lap 5', data
 
 
 @pytest.mark.parametrize('name, data', variants(), ids=[name for name, _ in variants()])
@@ -159,6 +164,10 @@ def test_live_gives_the_forecasts_of_the_replay_at_every_line(name, data):
 def test_the_variants_are_not_all_alike():
     lines = {name: [row['index'] for row in live(data)[1]] for name, data in variants()}
     assert lines['the race'] == CROSSINGS[:-1]
+    laps = {name: [row['laps_left'] for row in live(data)[1]] for name, data in variants() if 'laps' in name}
+    assert laps == {'other laps': laps['other laps'], 'over a number of laps': [None, 7, 6, 5, 4, 3, 2, 1],
+                    'over a number of laps, green past the line': [None, None, 6, 5, 4, 3, 2, 1],
+                    'two laps added in lap 5': [None, 7, 6, 5, 4, 5, 4, 3]}
     # Green at 60, ten samples past the line: that is the start.
     assert lines['not under way at the first line'] == [60] + CROSSINGS[1:-1]
     assert lines['green well past the line'] == [140] + CROSSINGS[1:-1]
@@ -271,21 +280,6 @@ def test_back_in_the_car_after_green(out_from, index, time, fuel, behind):
     assert start.get('behind') == (None if behind is None else pytest.approx(behind))
 
 
-def test_a_race_over_a_number_of_laps_gets_a_note_not_an_error():
-    data = recording()
-    data['SessionLapsTotal'][:] = 20
-    with pytest.raises(ValueError, match='feste Rundenzahl'):
-        replay(data, session=0, hz=HZ)
-    engine, rows = live(data)
-    assert rows == [] and engine.latest(179.9) == (None, FIXED)
-    # What counts is the number at the start, as in the replay.
-    data['SessionLapsTotal'][100:] = 32767
-    with pytest.raises(ValueError, match='feste Rundenzahl'):
-        replay(data, session=0, hz=HZ)
-    engine, rows = live(data)
-    assert rows == [] and engine.latest(179.9) == (None, FIXED)
-
-
 def test_a_tick_without_a_needed_channel_is_no_sample():
     layout = {name: kind for name, kind in LAYOUT.items() if name != 'SessionTimeRemain'}
     engine = LiveFuel(0, HZ)
@@ -303,13 +297,6 @@ def test_a_shortened_first_lap_is_known_as_one_from_green_on():
     # Lap 6: 10.5 l over the five whole laps, 17.5 - 2 * 2.1 = 13.3 l at the finish.
     assert (rows[6]['per_lap'], rows[6]['rest']) == pytest.approx((2.1, 13.3), abs=1e-4)
     assert 'behind' not in live(recording())[0].points[0]
-
-
-def test_a_race_over_a_number_of_laps_is_known_at_a_start_past_the_line():
-    data = past_the_line()
-    data['SessionLapsTotal'][:] = 20
-    engine, rows = live(data)
-    assert rows == [] and engine.points == [] and engine.latest(179.9) == (None, FIXED)
 
 
 def test_no_forecast_from_filling_up_to_the_next_line():
@@ -365,11 +352,10 @@ def test_a_race_started_again_begins_anew(end, driven, state):
     assert engine.points[0] == whole['start']
 
 
-def test_a_race_started_again_after_one_over_a_number_of_laps():
-    data = started_again()
-    data['SessionLapsTotal'][:700] = 20
-    engine, rows = live(data)
-    assert [row['index'] for row in rows] == [700 + line for line in CROSSINGS[:-1]]
+def test_a_race_over_laps_started_again_counts_them_anew():
+    # The first attempt ends in lap 4.
+    rows = live(started_again(race=lambda: over_laps(recording())))[1]
+    assert [row['laps_left'] for row in rows] == [None, 7, 6, 5] + [None, 7, 6, 5, 4, 3, 2, 1]
 
 
 def test_a_race_started_again_while_the_driver_is_out_of_the_car():

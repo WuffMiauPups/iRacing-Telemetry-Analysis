@@ -1,7 +1,7 @@
-"""When the car in the lead ends a timed race.
+"""When the car in the lead ends the race.
 
-The race is over for everyone at their first line crossing after the leader
-has crossed the line with the clock run out.
+It is over for everyone at their first line crossing after the leader has
+crossed the line with the clock run out or the last lap driven.
 """
 
 import math
@@ -47,11 +47,12 @@ class Leader:
                 self.crossed[car], self.whole[car], self.away[car] = number, not road[car], False
         self.tick, self.share, self.position = number, share, position
 
-    def finish(self, remaining):
+    def finish(self, remaining, limit):
         """The laps from now to the end of the lap on which the leader finishes,
         counted for the own car, and the seconds until then: until the first
-        time the leader crosses the line with the clock run out. `remaining` are
-        those left on it.
+        time the leader crosses the line with the clock run out, or with the
+        last of the `limit` laps left to him driven. `remaining` are the seconds
+        left on the clock.
 
         The pace is the fastest of the last three laps, as it is for the own
         car. None where the own car leads, and where the leader is not known,
@@ -64,5 +65,5 @@ class Leader:
         if car == self.own or not self.whole[car] or not self.laps[car]:
             return None
         pace, since = min(self.laps[car]), (self.tick - self.crossed[car]) / self.hz
-        laps = math.floor((remaining + since) / pace) + 1
+        laps = min(math.floor((remaining + since) / pace) + 1, limit)
         return self.completed[car] + laps - self.completed[self.own], float(laps * pace - since)

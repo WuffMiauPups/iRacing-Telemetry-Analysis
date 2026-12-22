@@ -37,13 +37,13 @@ def advice(data, upto=250, layout=WITH_CARS, tank=30.0, refuel=True):
     return fed(data, upto=upto, layout=layout).advice(upto / HZ, tank, 0.0, refuel)
 
 
-def finish(data, upto, remaining):
+def finish(data, upto, remaining, limit=32767):
     leader = Leader(HZ)
     for n, tick in ticks(data, WITH_CARS):
         if n > upto:
             break
         leader.feed(tick)
-    found = leader.finish(remaining)
+    found = leader.finish(remaining, limit)
     return found and found[1]
 
 
@@ -80,6 +80,24 @@ def test_a_leader_a_lap_ahead_who_is_in_first_ends_the_race():
     data['CarIdxLapCompleted'][:, 2] += 1
     found = advice(data, upto=450)
     assert (found['laps_left'], found['leader']) == (6, False)
+
+
+def test_the_leader_ends_a_race_over_laps_with_the_last_of_them():
+    # 6 s ahead with 20 s a lap: his fourth lap from now ends in 74 s, his second in 34 s.
+    assert finish(race(60), 450, 604800.0, 4) == pytest.approx(74.0)
+    assert finish(race(60), 450, 30.0, 4) == pytest.approx(34.0)
+
+
+@pytest.mark.parametrize('lap, laps, longer', [(200, 6, False), (220, 7, True)])
+def test_a_lapped_car_that_gets_past_the_leader_has_a_lap_more_to_go(lap, laps, longer):
+    # The leader is a lap and 2 s ahead with six laps to go, the own car drives six in 120 s. With 20 s a lap
+    # his take 118 s, and he ends the race before that. With 22 s they take 130 s: the own car is past him by then.
+    data, count = race(20, lap=lap), np.arange(1800)
+    data['CarIdxLapDistPct'][:, 2] = (count - 430) % lap / lap
+    data['CarIdxLapCompleted'][:, 2] = (count - 430) // lap + 3
+    data['SessionTimeRemain'][:], data['SessionLapsRemainEx'][:] = 604800, 6
+    found = advice(data, upto=450)
+    assert (found['laps_left'], found['leader']) == (laps, longer)
 
 
 def test_the_leader_is_taken_from_the_line_the_forecast_is_from():
@@ -222,15 +240,15 @@ def test_a_race_started_again_forgets_the_laps_of_the_one_before():
     data = race(60)
     data['SessionState'][460:470] = 2             # after its whole lap from 190 to 390
     found = fed(data, upto=640, layout=WITH_CARS)
-    assert found.leader.finish(100.0) is None     # over the line once since, at 590
+    assert found.leader.finish(100.0, 32767) is None     # over the line once since, at 590
 
 
 def test_a_race_started_again_before_the_own_car_was_on_track():
     data = race(60)
     data['SessionState'][460:470] = 2
     data['IsOnTrack'] = np.zeros(len(data['SessionTick']), bool)
-    assert fed(data, upto=450, layout=WITH_CARS).leader.finish(115.0) == (7, pytest.approx(134.0))
-    assert fed(data, upto=640, layout=WITH_CARS).leader.finish(100.0) is None
+    assert fed(data, upto=450, layout=WITH_CARS).leader.finish(115.0, 32767) == (7, pytest.approx(134.0))
+    assert fed(data, upto=640, layout=WITH_CARS).leader.finish(100.0, 32767) is None
 
 
 def test_fuel_for_all_laps_but_the_one_of_the_leader():
@@ -246,4 +264,4 @@ def test_a_new_session_starts_with_no_leader():
     data['SessionNum'][460:] = 1
     found = fed(data, upto=640, layout=WITH_CARS)
     # Since then the leader was over the line once, at 590.
-    assert found.leader.finish(100.0) is None
+    assert found.leader.finish(100.0, 32767) is None

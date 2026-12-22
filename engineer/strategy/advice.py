@@ -48,7 +48,8 @@ class Advisor:
             self.leader.feed(tick)
             row = self.live.feed(values, tick.time)
             if row:  # on pit road the own finish comes later by what is left of the stop
-                self.end = None if values['OnPitRoad'] else self.leader.finish(row['remaining'])
+                limits = row['remaining'], values['SessionLapsRemainEx']
+                self.end = None if values['OnPitRoad'] else self.leader.finish(*limits)
 
     def advice(self, now, capacity=None, reserve=0.0, refuel=None, cost=None, tyre_time=None):
         """The state at the last line crossing with its plan, as it is and
