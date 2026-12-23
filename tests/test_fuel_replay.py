@@ -53,8 +53,15 @@ def recording(crossings=CROSSINGS, tank=30.0):
         'FuelLevel': (tank - np.clip(i - 50, 0, None) / 100).astype('f4'),
         'OnPitRoad': np.zeros(SAMPLES, dtype=bool),
         'SessionTimeRemain': remaining,
-        'SessionLapsTotal': np.full(SAMPLES, 32767),
+        'SessionLapsRemainEx': np.full(SAMPLES, 32767),
     }
+
+
+def over_laps(data, total=8):
+    """The race over `total` laps with the seven days on the clock the sim shows for no limit of time."""
+    done = np.searchsorted(CROSSINGS, np.arange(SAMPLES), side='right') - 1
+    return {**data, 'SessionLapsRemainEx': total - np.clip(done, 0, None),
+            'SessionTimeRemain': np.full(SAMPLES, 604800.0)}
 
 
 def near(value):
@@ -99,7 +106,7 @@ def test_laps_to_go_from_clock_and_pace():
     def laps_left(remaining):
         # One lap of 30 s and 2 l driven, 8 l in the tank.
         points = [{'index': 0, 'time': 0.0, 'fuel': 10.0}, {'index': 300, 'time': 30.0, 'fuel': 8.0}]
-        return forecast(points, remaining)
+        return forecast(points, remaining, 32767)
 
     assert laps_left(59)['laps_left'] == 2
     assert laps_left(60)['laps_left'] == 2
@@ -347,7 +354,26 @@ def test_forecast_at_the_lap_of_a_decision():
             decision(rows, lap)
 
 
-def test_missing_clock_and_lap_races_are_refused():
+def test_a_race_over_a_number_of_laps_ends_with_them():
+    whole, rows = replay(over_laps(recording()), session=0, hz=HZ)
+    assert [row['laps_left'] for row in rows] == [None, 7, 6, 5, 4, 3, 2, 1]
+    assert [row['laps_left_real'] for row in rows] == [8, 7, 6, 5, 4, 3, 2, 1]
+    # Lap 1: 28 l and 2 l a lap leave 14 l after seven laps and 12 l after eight.
+    assert (rows[1]['rest'], rows[1]['rest_extra']) == (near(14), near(12))
+    # No time in the table: there is none to run out.
+    assert ('    1   28.000   2.000   2.000         -     7     7'
+            '    14.000   +0.500      ja    12.000   -1.500      ja') in report(whole, rows)
+
+
+@pytest.mark.parametrize('total, laps', [(5, 4), (7, 6), (8, 7), (9, 7), (20, 7)])
+def test_the_limit_that_comes_first_ends_the_race(total, laps):
+    # After lap 1 there are 135 s on the clock, seven laps of 20 s, and one lap less than `total` by their number.
+    data = {**over_laps(recording(), total), 'SessionTimeRemain': recording()['SessionTimeRemain']}
+    row = replay(data, session=0, hz=HZ)[1][1]
+    assert (row['laps_left'], row['rest']) == (laps, near(28 - 2 * laps))
+
+
+def test_missing_clock_and_missing_lap_limit_are_refused():
     data = recording()
     del data['SessionTimeRemain']
     with pytest.raises(ValueError, match='es fehlt SessionTimeRemain'):
@@ -355,12 +381,8 @@ def test_missing_clock_and_lap_races_are_refused():
     # Without the lap limit a race over a set number of laps would pass for a
     # timed race.
     data = recording()
-    del data['SessionLapsTotal']
-    with pytest.raises(ValueError, match='es fehlt SessionLapsTotal'):
-        replay(data, session=0, hz=HZ)
-    data = recording()
-    data['SessionLapsTotal'] = np.full(SAMPLES, 20)
-    with pytest.raises(ValueError, match='feste Rundenzahl'):
+    del data['SessionLapsRemainEx']
+    with pytest.raises(ValueError, match='es fehlt SessionLapsRemainEx'):
         replay(data, session=0, hz=HZ)
     # Without a start there is nothing to forecast.
     whole, rows = replay(recording(), session=3, hz=HZ)
@@ -513,7 +535,7 @@ def test_the_pace_is_the_fastest_of_the_last_three_laps_that_count(seconds, pace
                        'fuel': before['fuel'] + (5 if lap == 'rise' else -2)})
         if lap == 'pit':
             points[-1]['pit'] = True
-    row = forecast(points, 100.0)
+    row = forecast(points, 100.0, 32767)
     assert (row['pace'], row['laps_left'], row['per_lap']) == (near(pace), laps_left, near(2))
     assert row['rest'] == near(points[-1]['fuel'] - 2 * laps_left)
 
@@ -547,10 +569,10 @@ def test_a_line_crossed_twice_changes_no_forecast(line, following):
     assert [row['laps_left'] for row in rows] == [None, 7, 6, 5, 4, 3, 2, 1]
 
 
-def started_again(end=700, state=1):
+def started_again(end=700, state=1, race=recording):
     """The race of the table up to sample `end`, then the whole of it in the same session: getting in
     the car for 20 samples, the parade for 20 more, under way from the 40th on. The ticks go on counting."""
-    first, second = recording(), recording()
+    first, second = race(), race()
     second['SessionState'][:20], second['SessionState'][20:40] = state, 3
     data = {name: np.concatenate([values[:end], second[name]]) for name, values in first.items()}
     data['SessionTick'] = 5000 + np.arange(end + SAMPLES)

@@ -30,6 +30,7 @@ from PySide6.QtCore import Signal, Qt, QRect, QPoint
 from telemetry.lap_data import (
     CHANNELS,
     drop_fragments,
+    lap_labels,
     load_with_metadata,
     resample_lap,
     find_best_lap,
@@ -142,7 +143,7 @@ class LapPlotWidget(QWidget):
         """
         laps_raw, lap_meta, _ = load_with_metadata(_csv_path(session_dir))
         valid = drop_fragments(laps_raw, lap_meta)
-        return self.load_laps(valid,get_lap_times(session_dir))
+        return self.load_laps(valid,get_lap_times(session_dir),labels=lap_labels(valid,lap_meta))
 
     def clear_laps(self,message=""):
         self.figure.clear()
@@ -157,8 +158,9 @@ class LapPlotWidget(QWidget):
             self.figure.text(.5,.5,message,ha="center",color="#b4c1d1")
         self.canvas.draw_idle()
 
-    def load_laps(self,valid,lap_times,skipped=None):
+    def load_laps(self,valid,lap_times,skipped=None,labels=None):
         self.clear_laps()
+        self.labels = labels or {n:f"R{n}" for n in valid}
         if not valid:
             self.figure.text(.5,.5,"Keine darstellbaren Fahrdaten",ha="center",color="#b4c1d1")
             self.canvas.draw_idle()
@@ -459,7 +461,7 @@ class LapPlotWidget(QWidget):
                     linewidth=1.65 if is_best else 1.0,
                     alpha=1.0 if is_best else 0.55,
                     zorder=10 if is_best else 2,
-                    label=self._lap_label(lap, lap_times.get(lap), is_best),
+                    label=self._lap_label(self.labels[lap], lap_times.get(lap), is_best),
                 )
                 self._register_line(ax, lap, line, pcts, vals)
 
@@ -544,7 +546,7 @@ class LapPlotWidget(QWidget):
             line, = ax.plot(
                 grid, delta,
                 color=colors[lap], linewidth=1.0, alpha=0.8,
-                label=self._lap_label(lap, lap_times.get(lap), False),
+                label=self._lap_label(self.labels[lap], lap_times.get(lap), False),
             )
             self._register_line(ax, lap, line, grid, delta)
 
@@ -559,8 +561,7 @@ class LapPlotWidget(QWidget):
             spine.set_color('#344252')
 
     @staticmethod
-    def _lap_label(lap_num, lt, is_best):
-        label = f'R{lap_num}'
+    def _lap_label(label, lt, is_best):
         if lt:
             mins = int(lt // 60)
             secs = lt % 60

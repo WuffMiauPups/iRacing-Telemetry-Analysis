@@ -14,6 +14,7 @@ from matplotlib.colors import to_hex
 import csv
 
 from matplotlib.figure import Figure
+from matplotlib.ticker import MaxNLocator
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.backends.backend_qtagg import NavigationToolbar2QT as NavigationToolbar
 
@@ -71,6 +72,7 @@ class AnalyzeTab(QWidget):
         self._race_logs_dir = race_logs_dir
         self._current_session_dir = None
         self.garage = None
+        self.stale = False  # the list is older than the catalogue
         self._tb_total = None
         self._build_ui()
         self.refresh_logs()
@@ -200,7 +202,14 @@ class AnalyzeTab(QWidget):
         self.source.setCurrentIndex(0)
 
     def update_catalogue(self):
-        self.ibt.reload(self.garage.db)
+        self.stale = self.window().isVisible() and not self.isVisible()
+        if not self.stale:  # else another tab is open, and showEvent makes up for it
+            self.ibt.reload(self.garage.db)
+
+    def showEvent(self,event):
+        super().showEvent(event)
+        if self.stale:
+            self.update_catalogue()
 
     def reset_view(self):
         self._current_session_dir = None
@@ -340,7 +349,7 @@ class AnalyzeTab(QWidget):
         # Summary text
         lines = []
         if best_lap_total is not None:
-            lines.append(f'Beste Runde: R{best_lap}  {_fmt_lap_time(best_lap_total)}')
+            lines.append(f'Beste Runde: {self.plot.labels[best_lap]}  {_fmt_lap_time(best_lap_total)}')
         if tb_total is not None:
             gain = (best_lap_total - tb_total) if best_lap_total is not None else None
             gain_txt = f'  (–{gain:.2f}s Potenzial)' if gain is not None else ''
@@ -362,7 +371,7 @@ class AnalyzeTab(QWidget):
 
         # Mini-sector heatmap
         build_sector_figure(laps_sectors, lap_times, best_lap,
-                             tb_total, donors, figure=self.sector_fig)
+                             tb_total, donors, self.plot.labels, figure=self.sector_fig)
         self.sector_canvas.draw_idle()
 
         # Brake / throttle / steering-based corner variance
@@ -427,7 +436,7 @@ class AnalyzeTab(QWidget):
                         edgecolors='#0d1b2a', linewidths=0.8)
             # Annotate best
             if best_lap is not None and best_lap_total is not None:
-                ax.annotate(f'R{best_lap}  {_fmt_lap_time(best_lap_total)}',
+                ax.annotate(f'{self.plot.labels[best_lap]}  {_fmt_lap_time(best_lap_total)}',
                              (best_lap, best_lap_total),
                              textcoords='offset points', xytext=(8, 8),
                              color='#c0f55b', fontsize=10, fontweight='bold')
@@ -440,6 +449,11 @@ class AnalyzeTab(QWidget):
                         alpha=0.8, zorder=1,
                         label=f'Theoretische Bestzeit {_fmt_lap_time(tb_total)}')
 
+        labels = self.plot.labels
+        if any(label != f'R{ln}' for ln,label in labels.items()):
+            # The points stay in the order of driving, the sim's numbers can repeat.
+            ax.xaxis.set_major_locator(MaxNLocator(integer=True))
+            ax.xaxis.set_major_formatter(lambda x,_: labels.get(x,'').removeprefix('R'))
         ax.set_xlabel('Runde', color='white', fontsize=11)
         ax.set_ylabel('Rundenzeit [s]', color='white', fontsize=11)
         ax.set_title('Rundenzeiten-Verlauf', color='white', fontsize=13,
@@ -474,7 +488,7 @@ class AnalyzeTab(QWidget):
                         for ln in result['lap_nums'])
         for lap_num in result['lap_nums']:
             lt = result['lap_times'].get(lap_num)
-            label = f"R{lap_num}"
+            label = self.plot.labels[lap_num]
             if lt is not None:
                 mins = int(lt // 60)
                 secs = lt % 60
@@ -564,7 +578,7 @@ class AnalyzeTab(QWidget):
                     w.writerow([
                         i + 1,
                         f'{bt:.4f}' if bt is not None else '',
-                        f'R{donor}' if donor is not None else '',
+                        self.plot.labels[donor] if donor is not None else '',
                         f'{bls:.4f}' if bls is not None else '',
                         f'{delta:+.4f}' if delta is not None else '',
                     ])

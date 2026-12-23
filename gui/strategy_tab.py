@@ -19,6 +19,7 @@ NOTES = dict(waiting='Warte auf Renntelemetrie',missing='Daten fehlen',stale='Da
              caution='Gelbphase  ·  keine Prognose',
              black='Black Flag  ·  Art der Strafe offen, keine Prognose',
              disqualified='Disqualifiziert  ·  keine Prognose',
+             over='Kein Stopp mehr  ·  danach bliebe keine Runde',
              finish='Zielflagge',unsupported='Monza GP  ·  Ferrari 296 GT3',
              replay_missing='Replay nicht gefunden',running='Sammle Abschnittszeiten')
 
@@ -88,7 +89,8 @@ class Board(QWidget):
 
         f = self.frame
         plans = f['plans']
-        plan = plans[self.selected] if len(plans)>self.selected else None
+        selected = min(self.selected,len(plans)-1)  # the list gets shorter towards the end of the race
+        plan = plans[selected] if plans else None
         rect(10,8,1180,72,PANEL)
         color = BLUE if self.replay else LIME
         rect(28,26,96,36,'#20384b' if self.replay else '#253832',7)
@@ -144,13 +146,13 @@ class Board(QWidget):
                 label(x,154,s,13,DIM)
         for i,row in enumerate(plans):
             y = 167+i*83
-            if i==self.selected:
+            if i==selected:
                 rect(377,y,800,72,'#203448',8)
                 rect(377,y,4,72,BLUE,2)
             elif i:
                 rect(387,y-5,775,1,'#2a3848',0)
             a,b = row['rank']
-            label(390,y+34,'R'+str(row['lap']),27,BLUE if i==self.selected else INK)
+            label(390,y+34,'R'+str(row['lap']),27,BLUE if i==selected else INK)
             label(508,y+34,'P'+str(a)+(f'–{b}' if b!=a else ''),23)
             for x,side in [(667,'front'),(841,'back')]:
                 pair = row[side]
@@ -170,7 +172,7 @@ class Board(QWidget):
         rect(364,423,826,217,PANEL)
         if self.track:
             def at(x,y):
-                return QPointF(373+x*202,442+y*173)
+                return QPointF(387.5+x*173,442+y*173)  # one scale for both, or the circuit is out of shape
             route = QPainterPath()
             for i,(_,x,y) in enumerate(self.track):
                 (route.lineTo if i else route.moveTo)(at(x,y))
@@ -200,7 +202,8 @@ class Board(QWidget):
                 for j,number in enumerate(plan[key]):
                     label(756+j*89,y,'#'+number,24)
             label(585,610,'Risikoliste · keine Reihenfolge',15,DIM,False)
-            label(1165,610,'Boxenverlust   '+value(plan['loss'],1,' s'),18,INK,True,'right')
+            tyres = ' mit vier neuen Reifen' if f.get('tyres') else ''
+            label(1165,610,'Boxenverlust'+tyres+'   '+value(plan['loss'],1,' s'),18,INK,True,'right',380)
         else:
             label(586,494,NOTES.get(f['status'],'—'),23,DIM,True,'left',560)
             label(586,558,'B    100 m      C    500 m',18,BLUE)

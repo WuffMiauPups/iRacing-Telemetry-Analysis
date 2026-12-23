@@ -196,7 +196,7 @@ def main():
         parser.error('write outside recording')
     archive = ChannelArchive.find(args.archive)
     mask = archive['SessionNum'] == args.session
-    keys = set(NEEDED+CHANNELS+('CarIdxPosition','CarIdxLastLapTime','SessionTimeRemain','SessionLapsTotal'))
+    keys = set(NEEDED+CHANNELS+('CarIdxPosition','CarIdxLastLapTime','SessionTimeRemain','SessionLapsRemainEx'))
     data = {k:archive[k][mask] for k in keys}
     with (args.ledger/'scenarios.jsonl').open(encoding='utf8') as stream:
         values = check(data, map(json.loads, stream), args.session, args.stops)

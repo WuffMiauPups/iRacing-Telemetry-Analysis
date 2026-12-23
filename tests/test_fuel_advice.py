@@ -23,7 +23,7 @@ from telemetry.tick_source import BufferRing
 from telemetry.track_map import TrackMapper
 from tests.fake_sim import CHANNELS, FakeSim, drive
 from tests.test_fuel_live import LAYOUT, ticks
-from tests.test_fuel_replay import CROSSINGS, HZ, past_the_line, pit_stop, recording
+from tests.test_fuel_replay import CROSSINGS, HZ, over_laps, past_the_line, pit_stop, recording
 from tests.test_recording import Connection
 
 SETTINGS = ((30.0, 0.0, None), (30.0, 13.2, True), (30.0, 16.0, True), (None, 1.5, True), (30.0, 16.0, False))
@@ -312,6 +312,18 @@ def test_the_plan_takes_the_time_of_the_stop_off_the_race():
                          (enough, (True, (15.0, 1.0)))):
         advice = source.advice(30.0, 30.0, 0.0, *args)
         assert (advice['laps_left'], advice['stop_time']) == (7, None)
+
+
+def test_the_time_of_a_stop_takes_no_lap_off_a_race_over_laps():
+    # After lap 1: 6 l, 2 l and 20 s a lap. Seven laps are to go, however long a stop takes.
+    advice = fed(over_laps(recording(tank=8.0)), upto=300).advice(30.0, 30.0, 0.0, True, (500.0, 1.0))
+    assert (advice['laps_left'], advice['plan']['stops']) == (7, 1)
+    # Six laps by their number, seven by the 135 s on the clock. A stop of 21 s leaves it at six: 100 + 21 s.
+    # One of 46 s does not, and five take 80 + 44 s: the clock ends the race after all.
+    data = {**over_laps(recording(tank=8.0), 7), 'SessionTimeRemain': recording()['SessionTimeRemain']}
+    for still, laps, seconds in ((15.0, 6, 21.0), (40.0, 5, 44.0)):
+        advice = fed(data, upto=300).advice(30.0, 30.0, 0.0, True, (still, 1.0))
+        assert (advice['laps_left'], advice['stop_time']) == (laps, pytest.approx(seconds, abs=1e-3))
 
 
 TICKED = {**LAYOUT, 'PitSvFlags': ('I', 1)}

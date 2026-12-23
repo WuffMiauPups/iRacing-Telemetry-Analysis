@@ -12,7 +12,7 @@ import numpy as np
 from engineer.replay.race import NEEDED, clock, race
 from telemetry.recordings import read_ibt
 
-UNLIMITED = 32767  # irsdk: the session has no lap limit
+UNLIMITED = 604800  # irsdk: the seconds on the clock of a session without a limit of time
 
 
 def whole_laps(points):
@@ -27,17 +27,22 @@ def counts(before, after):
     return not after.get('pit') and before['fuel'] > after['fuel']
 
 
-def forecast(points, remaining):
+def forecast(points, remaining, limit):
     """The fuel left at the finish, judged at the last of `points`.
 
     `points` are the start and the line crossings driven so far, `remaining`
-    the seconds left on the race clock at the last one. Fuel per lap is the
-    mean over the whole laps that count, the pace is the fastest of the last
-    three of them, so that one slow lap does not take laps off the race. The
-    race is taken to end at the first own crossing after the clock has run out,
-    so at least one lap is still to go. It really ends with the leader's crossing,
+    the seconds left on the race clock at the last one and `limit` the laps the
+    sim says are left there in a race over a number of laps, 32767 in one that
+    is not. Fuel per lap is the mean over the whole laps that count, the pace is
+    the fastest of the last three of them, so that one slow lap does not take
+    laps off the race. The race is taken to end at the first own crossing after
+    the clock has run out, so at least one lap is still to go, or with the laps
+    of `limit` if that is sooner. It really ends with the leader's crossing,
     which often takes one lap more: that is what `rest_extra` is for. The time
     of a stop to come is not in it.
+
+    The laps of `limit` are counted for the leader. A lapped car has as many to
+    go as he does: at his pace it is over the line once after each of his crossings.
 
     Without a lap that counts the forecast is unknown. `counted` says whether
     the last lap does.
@@ -60,7 +65,7 @@ def forecast(points, remaining):
                 begin = None
         times = [after['time'] - before['time'] for (before, after), counted in zip(laps, good) if counted]
         per_lap, pace = burnt / sum(good), min(times[-3:])
-        laps_left = max(1, math.ceil(remaining / pace))
+        laps_left = max(1, min(math.ceil(remaining / pace), limit))
         result.update(per_lap=per_lap, pace=pace, laps_left=laps_left,
                       rest=now['fuel'] - laps_left * per_lap,
                       rest_extra=now['fuel'] - (laps_left + 1) * per_lap)
@@ -78,20 +83,19 @@ def replay(data, session, hz=60):
     the fuel really left at the finish, so a positive error was too hopeful.
     """
     whole = race(data, session, hz)
-    missing = [name for name in ('SessionTimeRemain', 'SessionLapsTotal') if name not in data]
+    limits = 'SessionTimeRemain', 'SessionLapsRemainEx'
+    missing = [name for name in limits if name not in data]
     if missing:
         raise ValueError('Die Prognose ist nicht rechenbar, es fehlt ' + ', '.join(missing))
     start, finish = whole['start'], whole['finish']
-    if start and data['SessionLapsTotal'][start['index']] < UNLIMITED:
-        raise ValueError('Rennen über eine feste Rundenzahl werden noch nicht ausgewertet')
 
     rows = []
     for point in ([start] if start else []) + whole['laps']:
-        upto = {name: np.asarray(data[name])[:point['index'] + 1] for name in NEEDED + ('SessionTimeRemain',)}
+        upto = {name: np.asarray(data[name])[:point['index'] + 1] for name in NEEDED + limits}
         seen = race(upto, session, hz)
         if seen['finish']:
             break
-        rows.append(forecast([seen['start']] + seen['laps'], float(upto['SessionTimeRemain'][-1])))
+        rows.append(forecast([seen['start']] + seen['laps'], *(upto[name][-1].item() for name in limits)))
 
     fuel = np.asarray(data['FuelLevel'], dtype=float)
     last = finish['index'] if finish else len(fuel) - 1
@@ -187,7 +191,7 @@ def report(whole, rows):
     for row in rows:
         lines.append(
             f"{row['lap']:>5}{row['fuel']:>9.3f}{cell(row['used'], 8)}{cell(row['per_lap'], 8)}"
-            f"{clock(max(row['remaining'], 0)):>10}"
+            f"{'-' if row['remaining'] >= UNLIMITED else clock(max(row['remaining'], 0)):>10}"
             f"{'-' if row['laps_left'] is None else row['laps_left']:>6}"
             f"{'-' if row['laps_left_real'] is None else row['laps_left_real']:>6}"
             f"{cell(row['rest'], 10)}{cell(row['error'], 9, signed=True)}{enough(row['rest'])}"

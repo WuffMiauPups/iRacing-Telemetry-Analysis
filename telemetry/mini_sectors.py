@@ -11,6 +11,8 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
+from telemetry.lap_data import LINE_PCT
+
 
 N_MINI_SECTORS = 21
 N_MAIN_SECTORS = 3
@@ -134,23 +136,27 @@ MIN_COVERAGE_FOR_SECTORS = 0.90  # lap must cover >=90% of track for sectors
 MAX_FIRST_PCT = 0.05             # recorded data must start within first 5%
 MIN_LAST_PCT = 0.99              # recorded data must reach last 1% of track
 MAX_LAP_TIME_INCONSISTENCY = 0.5  # s; reject lap if LCLT/lap_time disagree
+MAX_CLOCK_RESET_S = 3.0          # the lap clock restarts up to ~2 s past the line
 
 
 def compute_lap_sectors(lap_ticks, lap_time=None):
     """Return list of 21 sector times for one lap. None for unreachable sectors.
 
-    Pass `lap_time` (the full LapTime from lap_summary.csv) so sector 0 and
-    sector 20 can anchor correctly at the S/F line. Without it, those edge
-    sectors return None because the recorded telemetry never covers pct=0
-    or pct=1 exactly (iRacing logs first tick a few hundred ms past S/F).
+    `lap_time` (see lap_data.get_lap_times) anchors sector 0 and sector 20 at
+    the S/F line; the recorded telemetry never covers pct=0 or pct=1 exactly
+    (iRacing logs first tick a few hundred ms past S/F).
 
     Laps are rejected (all-None) when:
+      - There is no `lap_time`: the sim did not score the lap, so it must not
+        lend its sectors to the theoretical best either.
       - Coverage < MIN_COVERAGE_FOR_SECTORS (partial lap).
       - lap_time disagrees with tick-level LapCurrentLapTime by more than
         MAX_LAP_TIME_INCONSISTENCY seconds (iRacing occasionally desyncs
         `LastLapTime` from `LapCurrentLapTime` around S/F — those laps'
         sector math is untrustworthy).
     """
+    if lap_time is None:
+        return [None] * N_MINI_SECTORS
     trimmed = _trim_lap_ticks(lap_ticks, lap_time=lap_time)
     if trimmed is None or len(trimmed) < 10:
         return [None] * N_MINI_SECTORS
@@ -172,10 +178,9 @@ def compute_lap_sectors(lap_ticks, lap_time=None):
     # lap_time (iRacing samples every ~0.1s, so the final tick before S/F
     # has LCLT ≈ lap_time - 0.1). More than MAX_LAP_TIME_INCONSISTENCY means
     # iRacing's clocks disagree; the lap can't be trusted for sectoring.
-    if lap_time is not None:
-        last_t = trimmed[-1][1].get('LapCurrentLapTime')
-        if last_t is not None and abs(last_t - lap_time) > MAX_LAP_TIME_INCONSISTENCY:
-            return [None] * N_MINI_SECTORS
+    last_t = trimmed[-1][1].get('LapCurrentLapTime')
+    if last_t is not None and abs(last_t - lap_time) > MAX_LAP_TIME_INCONSISTENCY:
+        return [None] * N_MINI_SECTORS
 
     t_at = [_interp_time_at_pct(trimmed, b, lap_time=lap_time) for b in BOUNDARIES]
     sectors = []
@@ -196,34 +201,43 @@ def lap_time_curve(lap_ticks, lap_time=None):
     the difference between two laps' curves is their true time delta in
     seconds at every point of the track.
 
+    At a place the car passed more than once (a spin, a reset) the first time
+    counts.
+
     The curve is anchored at the S/F line where the recording allows it:
-    (0, 0) when the data starts within MAX_FIRST_PCT, and (1, lap_time)
-    when `lap_time` is known and consistent with the last recorded tick.
+    (0, 0) when the lap began there, and (1, lap_time) when `lap_time` is
+    known and consistent with the last recorded tick.
 
     A curve that could not be anchored at either end (first position > 0
     and last position < 1) comes from a lap whose clock did not run from
     line to line; callers comparing laps should skip it.
 
-    Returns (None, None) when the lap clock is unusable (missing, not
-    running, or reset mid-lap by a tow / pit teleport).
+    Returns (None, None) when the lap clock is unusable (missing or not
+    running).
     """
-    trimmed = _trim_lap_ticks(lap_ticks, lap_time=lap_time)
-    if not trimmed:
-        return None, None
-
     pcts, seconds = [], []
-    for pct, values in trimmed:
+    # Backwards: a tick later than one further round is not the first time the
+    # car got there. That also drops the first ticks of a lap, which still show
+    # the clock of the lap before.
+    for pct, values in reversed(lap_ticks):
         t = values.get('LapCurrentLapTime')
         if t is None or t <= 0:
             continue  # clock not started yet (out-lap, first metres of a lap)
-        if pcts and pct <= pcts[-1]:
-            continue  # duplicate position sample
+        if not seconds and lap_time is not None and t > lap_time + 0.05:
+            continue  # overshoot at the end of the lap, see _trim_lap_ticks
+        if seconds and t > seconds[-1]:
+            continue
+        if pcts and pct == pcts[-1]:
+            pcts.pop()
+            seconds.pop()
         pcts.append(pct)
         seconds.append(t)
     if len(pcts) < 10:
         return None, None
+    pcts.reverse()
+    seconds.reverse()
 
-    if 0 < pcts[0] <= MAX_FIRST_PCT:
+    if lap_ticks[0][0] < LINE_PCT and pcts[0] > 0 and seconds[0] < MAX_CLOCK_RESET_S:
         pcts.insert(0, 0.0)
         seconds.insert(0, 0.0)
     # The last tick's clock can sit a few ms past the official time (clock
@@ -265,12 +279,13 @@ def _format_time(seconds):
 
 
 def build_sector_figure(laps_sectors, lap_times, best_lap,
-                         theoretical_best_total, donor_laps, figure=None):
+                         theoretical_best_total, donor_laps, labels, figure=None):
     """Render the mini-sector heatmap onto a matplotlib Figure.
 
-    If `figure` is provided, draws into it (for Qt embedding); otherwise
-    creates a new Figure sized to the lap count (for PNG export). Uses
-    the OO API so it works with any backend.
+    `labels` holds the name of every lap (see lap_data.lap_labels). If
+    `figure` is provided, draws into it (for Qt embedding); otherwise creates
+    a new Figure sized to the lap count (for PNG export). Uses the OO API so
+    it works with any backend.
 
     Returns the Figure, or None if laps_sectors is empty.
     """
@@ -320,7 +335,7 @@ def build_sector_figure(laps_sectors, lap_times, best_lap,
     row_labels = []
     for ln in lap_nums:
         lt = lap_times.get(ln)
-        base = f'R{ln}'
+        base = labels[ln]
         if lt:
             base += f' ({_format_time(lt)})'
         if ln == best_lap:
@@ -350,7 +365,7 @@ def build_sector_figure(laps_sectors, lap_times, best_lap,
 
     if donor_laps and any(d is not None for d in donor_laps):
         donor_str = 'Sektor-Donors: ' + ' '.join(
-            f'S{i+1}=R{d}' if d is not None else f'S{i+1}=—'
+            f'S{i+1}={labels[d]}' if d is not None else f'S{i+1}=—'
             for i, d in enumerate(donor_laps))
         figure.text(0.01, 0.01, donor_str, color='#a2b1c4',
                      fontsize=7, family='monospace')
@@ -360,10 +375,10 @@ def build_sector_figure(laps_sectors, lap_times, best_lap,
 
 
 def render_sector_plot(session_dir, laps_sectors, lap_times, best_lap,
-                        theoretical_best_total, donor_laps):
+                        theoretical_best_total, donor_laps, labels):
     """Write mini_sectors.png to disk. Thin wrapper over build_sector_figure."""
     fig = build_sector_figure(laps_sectors, lap_times, best_lap,
-                               theoretical_best_total, donor_laps)
+                               theoretical_best_total, donor_laps, labels)
     if fig is None:
         return None
     out_path = os.path.join(session_dir, 'mini_sectors.png')

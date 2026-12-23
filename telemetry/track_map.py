@@ -1,24 +1,56 @@
+"""The shape of a track, driven in the app or taken from iRacing recordings.
+
+    python -m telemetry.track_map <.ibt file> ...
+
+stores a map in track_db/ for the track of each recording, in place of the
+one there.
+"""
+
 import math
+import sys
 import time
+from collections import deque
+from pathlib import Path
+
+import numpy as np
 
 import config
-from telemetry.track_db import save_track, load_track
+from telemetry.recordings import read_ibt
+from telemetry.track_db import get_track_key, load_track, save_track
+
+
+def close_lap(laps, x, z):
+    """Turn a driven lap into a map: evenly spaced (pct, x, y), 0-1, y down.
+
+    laps counts on from the LapDistPct the lap began at, x points east and z
+    north. No lap ends exactly where it began. That error is spread over the
+    whole way and returned as well, as a share of the track size.
+    """
+    pct = np.arange(config.TRACK_MAP_POINTS) / config.TRACK_MAP_POINTS
+    part = (pct - laps[0]) % 1
+    axes, error = [], []
+    for way in (x, z):
+        error.append(np.interp(laps[0] + 1, laps, way) - way[0])
+        axes.append(np.interp(laps[0] + part, laps, way) - part * error[-1])
+
+    # Preserve aspect ratio using the larger dimension
+    size = max(np.ptp(axis) for axis in axes)
+    x, z = ((axis - (axis.min() + axis.max()) / 2) / size for axis in axes)
+    return list(zip(pct.tolist(), (0.5 + x).tolist(), (0.5 - z).tolist())), math.hypot(*error) / size
 
 
 class TrackMapper:
-    """Builds the track shape by integrating Speed + YawNorth during the
-    first full lap, then maps any car's LapDistPct to screen coords.
+    """Builds the track shape by integrating speed and course over the first
+    full lap outside the pit lane, then maps any car's LapDistPct to screen
+    coords.
 
-    Uses Speed + YawNorth (NOT VelocityX/Z which are car-local).
-
-    Completion check: requires LapDistPct coverage > 95% of the track,
-    NOT based on lap counter (which fires too early when exiting pits).
+    That lap may begin anywhere and is complete as soon as the car is back
+    where it was one lap before.
     """
 
     def __init__(self, sample_interval=None):
         self.sample_interval = sample_interval if sample_interval is not None else config.TRACK_SAMPLE_INTERVAL
-        self.track_points = []     # (pct, world_x, world_z)
-        self._sampled_pcts = set() # Track which 1% buckets we've covered
+        self.track_points = deque()  # (laps, world_x, world_z), the last lap at most
         self.mapping_complete = False
         self._normalized_points = []
         self._track_key = None
@@ -27,122 +59,78 @@ class TrackMapper:
         self._world_x = 0.0
         self._world_z = 0.0
         self._last_time = None
-        self._last_pct = None
 
         # Pre-baked lookup table built after mapping completes / loads
         self._lut = None  # list of (x, y) at TRACK_LUT_BUCKETS evenly spaced pct
 
-    def record_tick(self, lap_dist_pct, speed, yaw_north, now=None):
+    def record_tick(self, lap_dist_pct, speed, course, now=None, on_pit_road=False):
         """Record a position tick during the mapping lap.
 
         Args:
             lap_dist_pct: 0.0-1.0 position around the track
             speed: Car speed in m/s
-            yaw_north: Car heading relative to north in radians
+            course: Direction the car moves in, clockwise from north, in radians
             now: time of the sample in seconds, defaults to the wall clock
+            on_pit_road: whether the car is in the pit lane
         """
         if self.mapping_complete:
             return
 
-        if speed is None or yaw_north is None or lap_dist_pct is None:
+        if speed is None or course is None or lap_dist_pct is None:
             return
 
         if now is None:
             now = time.time()
-
-        if self._last_time is None:
-            self._last_time = now
-            self._last_pct = lap_dist_pct
-            return
-
-        dt = now - self._last_time
+        dt = now - self._last_time if self._last_time is not None else 0.0
         self._last_time = now
+        self._world_x += speed * math.sin(course) * dt
+        self._world_z += speed * math.cos(course) * dt
 
-        # Skip bad time deltas. After dropping a sample we must NOT integrate
-        # the next dt against the now-stale yaw — reset the timing reference
-        # so the integrator restarts cleanly on the next valid tick.
-        if dt <= 0 or dt > 0.5:
-            self._last_time = None
-            self._last_pct = None
-            return
-
-        # Integrate world position when moving
-        if speed > 1.0:
-            self._world_x += speed * math.sin(yaw_north) * dt
-            self._world_z += speed * math.cos(yaw_north) * dt
-
-        # Sample at regular LapDistPct intervals
-        if self._last_pct is None:
-            self._last_pct = lap_dist_pct
-
+        points = self.track_points
         # Handle wraparound (0.99 -> 0.01)
-        delta_pct = lap_dist_pct - self._last_pct
-        if delta_pct < -0.5:
-            delta_pct += 1.0  # Wrapped around
-        elif delta_pct < 0:
-            delta_pct = abs(delta_pct)  # Small backward movement
-
-        if delta_pct >= self.sample_interval and speed > 1.0:
-            self.track_points.append((lap_dist_pct, self._world_x, self._world_z))
-            self._last_pct = lap_dist_pct
-
-            # Track coverage in 1% buckets
-            bucket = int(lap_dist_pct * 100)
-            self._sampled_pcts.add(bucket)
+        step = (lap_dist_pct - points[-1][0] + 0.5) % 1.0 - 0.5 if points else 0.0
+        # Start over in the pit lane, after a spin, lost ticks or a jump and
+        # when going backwards. The sim repeats a time now and then, dt is 0 then.
+        if (on_pit_road or speed < config.TRACK_MIN_SPEED or not 0 <= dt <= 0.5
+                or not -self.sample_interval < step <= config.TRACK_MAX_GAP):
+            points.clear()
+        elif not points:
+            points.append((lap_dist_pct, self._world_x, self._world_z))
+        elif step >= self.sample_interval:
+            points.append((points[-1][0] + step, self._world_x, self._world_z))
+            while points[-1][0] - points[1][0] >= 1.0:
+                points.popleft()
 
     def check_coverage(self):
-        """Check if we've covered enough of the track to finish mapping.
-
-        Returns coverage as 0.0-1.0.
-        """
-        # Need at least 95 of the 100 buckets covered
-        return len(self._sampled_pcts) / 100.0
+        """How much of a lap has been driven without a break, 0.0-1.0."""
+        if not self.track_points:
+            return 0.0
+        return min(1.0, self.track_points[-1][0] - self.track_points[0][0])
 
     def try_finish_mapping(self):
-        """Try to finish mapping if coverage is sufficient.
+        """Try to finish mapping if a full lap has been driven.
 
         Returns True if mapping is now complete.
         """
         if self.mapping_complete:
             return True
 
-        coverage = self.check_coverage()
-        if (coverage >= config.TRACK_COVERAGE_THRESHOLD and
-                len(self.track_points) >= config.TRACK_MIN_POINTS_FOR_FINISH):
+        if self.check_coverage() >= 1.0:
             return self.finish_mapping()
         return False
 
     def finish_mapping(self):
-        """Normalize recorded coordinates to 0-1 range for rendering."""
-        if len(self.track_points) < config.TRACK_MIN_POINTS_FOR_NORMALIZE:
-            return False
+        """Make the last lap the map if it ends where it began.
 
-        self.track_points.sort(key=lambda p: p[0])
-
-        xs = [p[1] for p in self.track_points]
-        zs = [p[2] for p in self.track_points]
-
-        min_x, max_x = min(xs), max(xs)
-        min_z, max_z = min(zs), max(zs)
-
-        x_range = max_x - min_x or 1e-6
-        z_range = max_z - min_z or 1e-6
-
-        # Preserve aspect ratio using the larger dimension
-        scale = max(x_range, z_range)
-
-        x_offset = (scale - x_range) / 2
-        z_offset = (scale - z_range) / 2
-
-        self._normalized_points = []
-        for pct, x, z in self.track_points:
-            nx = (x - min_x + x_offset) / scale
-            ny = 1.0 - (z - min_z + z_offset) / scale  # Flip Y
-            self._normalized_points.append((pct, nx, ny))
-
-        self.mapping_complete = True
-        self._build_lut()
-        return True
+        It does not if it began on the road out of the pits, beside the
+        track. Then the next try has a later beginning.
+        """
+        points, error = close_lap(*np.array(self.track_points).T)
+        if error <= config.TRACK_MAX_CLOSING_ERROR:
+            self._normalized_points = points
+            self.mapping_complete = True
+            self._build_lut()
+        return self.mapping_complete
 
     def _build_lut(self):
         """Pre-compute a fixed-resolution lookup table for get_position.
@@ -246,8 +234,9 @@ class TrackMapper:
         return True
 
     def save_to_db(self, track_key):
-        """Save the current track layout to the database."""
-        if not self.mapping_complete or not self._normalized_points:
+        """Save the current track layout to the database, unless a whole one
+        has got there in the meantime."""
+        if not self.mapping_complete or not self._normalized_points or load_track(track_key):
             return None
 
         self._track_key = track_key
@@ -255,8 +244,70 @@ class TrackMapper:
 
     @property
     def point_count(self):
-        return len(self.track_points) or len(self._normalized_points)
+        return len(self._normalized_points) or len(self.track_points)
 
     @property
     def coverage_pct(self):
-        return len(self._sampled_pcts)
+        return int(self.check_coverage() * 100)
+
+
+def map_recording(path):
+    """Track key and map of an iRacing recording: one of its fastest full laps, by GPS."""
+    meta, d = read_ibt(Path(path))
+    key = get_track_key(meta)
+    pct = d['LapDistPct'].astype(float)
+    gap = config.TRACK_MAX_GAP
+    # Laps driven. A jump back counts as one ahead, so they always match the pct.
+    step = (np.diff(pct, prepend=pct[0]) + gap) % 1 - gap
+    driven = pct[0] + np.cumsum(step)
+    laps = np.maximum.accumulate(driven)
+    broken = (step > gap) | (laps - driven > gap)
+
+    end = np.searchsorted(laps, laps + 1)  # where a lap from each sample on is full
+    start = np.flatnonzero(end < len(laps))
+    end = end[start]
+    # Best a lap that never leaves the track. Any other outside the pit lane will do until there is a map.
+    limits = [d['OnPitRoad'] | (d['PlayerTrackSurface'] != 3)]
+    if not load_track(key):
+        limits.append(d['OnPitRoad'])
+    for outside in limits:
+        breaks = np.cumsum(broken | outside)
+        whole = np.flatnonzero(breaks[start] == breaks[end])
+        if len(whole):
+            break
+    else:
+        raise ValueError('Keine volle Runde ohne Boxengasse' + (' und Ausritt' if len(limits) == 1 else ''))
+
+    # Both in the same unit of length, on the ellipsoid (WGS84) the sim uses
+    lat, lon = np.radians(d['Lat']), np.radians(d['Lon'])
+    middle = np.median(lat)
+    x = lon * math.cos(middle)
+    z = lat * 0.9933056 / (1 - 0.0066944 * math.sin(middle) ** 2)
+
+    # Of the fast ones the lap that ends closest to where it began
+    took = (end - start)[whole]
+    fast = whole[took <= 1.01 * took.min()]
+    start, end = start[fast], end[fast]
+    best = np.argmin(np.hypot(x[end] - x[start], z[end] - z[start]))
+    lap = slice(start[best], end[best] + 1)
+    return key, close_lap(laps[lap], x[lap], z[lap])[0]
+
+
+def main(paths):
+    if not paths:
+        print(__doc__.strip().splitlines()[2].strip())
+        return 2
+    failed = 0
+    for path in paths:
+        try:
+            key, points = map_recording(path)
+        except (OSError, ValueError) as e:
+            print(f'{path}: {e}')
+            failed = 1
+        else:
+            print(f'{key}: {save_track(key, points)}')
+    return failed
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

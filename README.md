@@ -29,7 +29,8 @@ compare tab puts two sessions side by side.
 - **Timing panel** car ahead + you + car behind, with gaps, per-lap delta, sector times, and "will catch / will be caught in ~N laps" projections.
 - **Track map** live positions of all cars, coloured by classification position.
 - **Car-status panel** RPM, oil temp, water temp, voltage, with green/yellow/red threshold coloring.
-- **Auto-finalize** 5 s after iRacing disconnects, if you completed ≥ 1 lap, the session finalizes automatically (plots + summaries). No Ctrl+C required.
+- **One recording per session** practice, qualifying and race get a folder each, and so does every change of server, track or car. The plots and summaries of the one before are made while the next one is already being recorded.
+- **Auto-finalize** 5 s after iRacing disconnects, if you completed ≥ 1 lap, the recording is finished. When iRacing comes back, the app goes on by itself.
 
 ### Analyze tab (post-session)
 
@@ -64,10 +65,10 @@ compare tab puts two sessions side by side.
 ### Data logging (always on)
 
 - **All-channel recording** (`channels/`) every variable in the sim's live memory at the full 60 Hz, including the per-car arrays of all opponents and the 360 Hz steering torque. Compressed, lossless, one file per minute. The Data Center reads it like an IBT file.
-- **Detailed CSV** (`telemetry_detailed.csv`) 60 channels at 60 Hz for the Analyze and Compare tabs: speed, throttle, brake, gear, RPM, steering angle + torque, position, class position, current / last / best lap times, gaps ahead / behind, incidents, fuel level & usage, lateral / longitudinal acceleration, yaw / pitch / roll, velocity XYZ, oil temp & pressure, water temp, voltage, session flags, pit status, delta-to-best-lap.
-- **Lap summary CSV** (`lap_summary.csv`) per-lap aggregated stats: lap time, position change, fuel used, avg / max speed, gear shifts.
+- **Detailed CSV** (`telemetry_detailed.csv`) 61 channels at 60 Hz for the Analyze and Compare tabs: speed, throttle, brake, gear, RPM, steering angle + torque, position, class position, current / last / best lap times, gaps ahead / behind, incidents, fuel level & usage, lateral / longitudinal acceleration, yaw / pitch / roll, velocity XYZ, oil temp & pressure, water temp, voltage, session flags, pit status, delta-to-best-lap.
+- **Lap summary CSV** (`lap_summary.csv`) per-lap aggregated stats under the sim's own lap number: lap time, place and places gained, fuel used, avg / max speed, gear shifts. `LapsDone` counts the laps that are really driven: in a race those up to the finish, else from line to line.
 - **session_meta.json** track key, car name, session type, start time, official sector boundaries, car setup and the car / weekend data of the session header. No driver names or IDs. Written once at session start so post-session tools can reload the track layout without an iRacing connection.
-- **Continuous lap numbering** handles iRacing's lap-counter resets in Practice mode.
+- **Continuous lap numbering** (`Lap` of the detailed CSV) handles iRacing's lap-counter resets in Practice mode; `SimLap` beside it is the sim's own number.
 
 ---
 
@@ -76,8 +77,8 @@ compare tab puts two sessions side by side.
 ### Lap times
 
 iRacing publishes a lap's time up to ~2 s after the car has crossed the
-line. The logger holds each lap's `lap_summary.csv` row back until that
-value arrives, so the time lands on the lap it belongs to.
+line, and the place up to ~4 s after. The logger holds each lap's
+`lap_summary.csv` row back for 5 s, so both land on the lap they belong to.
 
 For analysis, lap times are read from the tick data
 (`lap_data.get_lap_times`) and cross-checked against the lap clock
@@ -104,6 +105,7 @@ between ticks using `LapCurrentLapTime`, anchored at (pct=0, t=0) and
 (pct=1, t=LapTime). Laps are rejected from the theoretical best if any of
 these integrity checks fail:
 
+- No official time: the sim did not score the lap.
 - Coverage < 90 % of the track (partial laps).
 - First recorded pct > 5 % or last pct < 99 % (S/F-crossing data gap).
 - `|last_LCLT − LapTime| > 0.5 s` (iRacing clock desync).
@@ -116,9 +118,10 @@ sectors across all accepted laps.
 `telemetry/lap_data.py:filter_laps` drops:
 
 - Any lap with `OnPitRoad == True` at any tick (outlap / inlap / pit).
-- **Race sessions**: laps entirely before green flag, the first lap after
-  green (rolling-start artifacts), and laps that span or start after the
-  checkered flag. Green / checkered detected via `SessionFlags`.
+- **Races**, also one that follows in the same recording: laps before the
+  start, the first lap of the race (rolling-start artifacts), and laps that
+  span or start after the checkered flag. The start lights and the checkered
+  flag are taken from `SessionFlags`.
 - **Practice / Qualifying**: just the first lap (flags unreliable).
 
 ### Brake / throttle / steering variance
@@ -163,14 +166,18 @@ Pace_n = alpha * LapTime_n + (1 - alpha) * Pace_(n-1)    where alpha = 0.4
 Integrates car velocity in world coordinates to build the track shape:
 
 ```
-x += speed * sin(yaw_north) * dt
-y += speed * cos(yaw_north) * dt
+course = yaw_north - atan2(velocity_y, velocity_x)
+x += speed * sin(course) * dt
+z += speed * cos(course) * dt
 ```
 
-- Completion based on **coverage** (92 % of 100 track-position buckets),
-  not lap count.
+- Complete after **one full lap** outside the pit lane that ends where it
+  began. The pit lane, a spin, more than half a second of lost ticks or a
+  jump begin the lap again.
 - Layouts saved to `track_db/` as JSON for instant loading on future
-  sessions.
+  sessions. One that lacks part of the lap is mapped again.
+- `python -m telemetry.track_map <.ibt file> ...` makes the layouts from
+  iRacing's own recordings, by GPS.
 - Binary search + linear interpolation maps any car's `LapDistPct` to
   (x, y) screen coordinates.
 
@@ -216,8 +223,9 @@ On Windows you can also double-click `start_telemetry.bat`: it installs
 missing packages on the first run and starts the GUI.
 
 Start iRacing first. The Live tab populates within a second of going
-on-track. Close iRacing when you're done with a session — the tool
-auto-finalizes after 5 seconds. Your session's folder will contain:
+on-track. Leave the app running for as long as you drive: a recording is
+finished when the next session begins, or 5 seconds after iRacing closes.
+Each session's folder will contain:
 
 - `channels/` — every live channel at 60 Hz (compressed)
 - `telemetry_detailed.csv` — 60 Hz tick data for the analysis tabs
@@ -329,7 +337,7 @@ iRacing (shared memory)
                                        ├─► CarStatusPanel
                                        └─► sector-delta + PB labels
 
-on session end (iRacing closes / worker.stop):
+on session end (next session / iRacing closes / worker.stop), in a process of its own (telemetry.finish):
   └─► generate_session_summary  ──► session_summary.txt, position_graph.png
   └─► generate_lap_analysis     ──► lap_analysis.png, lap_delta_analysis.png,
                                      mini_sectors.png, brake_throttle_variance.png
@@ -353,8 +361,8 @@ German.
 - **Formula-car focus** — ABS / traction control indicators are
   intentionally not logged (the target car is a Formula without driver
   aids).
-- **First lap required** — a mapping lap is needed before the track map
-  displays car positions, unless a saved layout exists in `track_db/`.
+- **First lap required** — on a track without a layout in `track_db/` the
+  map appears after the first full lap outside the pit lane.
 - **iRacing clock quirks** — iRacing occasionally tags a few ticks past
   S/F with the old lap number. `mini_sectors.py` detects this via a
   `LapTime` consistency check and rejects those laps from theoretical-best

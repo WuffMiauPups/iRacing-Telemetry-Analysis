@@ -110,17 +110,16 @@ class TestTrackMapper(unittest.TestCase):
         self.assertIsNone(tm.get_position(0.5))
 
     def test_full_synthetic_loop(self):
-        """Drive a synthetic square at constant speed and verify finish_mapping."""
+        """Drive a synthetic circle at constant speed and verify try_finish_mapping."""
         tm = TrackMapper(sample_interval=0.005)
-        # Simulate one full lap going through all 100 buckets
         n = 400
         for i in range(n):
-            pct = i / n
-            tm._world_x = math.cos(2 * math.pi * pct)
-            tm._world_z = math.sin(2 * math.pi * pct)
-            tm.track_points.append((pct, tm._world_x, tm._world_z))
-            tm._sampled_pcts.add(int(pct * 100))
-        ok = tm.finish_mapping()
+            self.assertFalse(tm.try_finish_mapping())
+            tm.record_tick(i / n, 50.0, 2 * math.pi * i / n, now=i / 60)
+        # Only a full lap makes a map
+        for i in range(n, n + 5):
+            tm.record_tick(i / n - 1, 50.0, 2 * math.pi * i / n, now=i / 60)
+        ok = tm.try_finish_mapping()
         self.assertTrue(ok)
         self.assertTrue(tm.mapping_complete)
         self.assertIsNotNone(tm.get_position(0.5))
@@ -129,13 +128,14 @@ class TestTrackMapper(unittest.TestCase):
 
     def test_continuity_reset_on_dropped_tick(self):
         tm = TrackMapper()
-        # Manually seed state as if we'd been running, then simulate a
-        # huge time gap (e.g. user paused for 5 seconds).
-        tm._last_time = time.time() - 5.0
-        tm._last_pct = 0.10
-        tm.record_tick(0.11, 30.0, 0.0)  # dt > 0.5 -> dropped
-        self.assertIsNone(tm._last_time)
-        self.assertIsNone(tm._last_pct)
+        # Run for a while, then simulate a huge time gap (e.g. user paused
+        # for 5 seconds).
+        then = time.time() - 5.0
+        for i in range(30):
+            tm.record_tick(0.10 + i / 1000, 30.0, 0.0, now=then + i / 60)
+        self.assertGreater(tm.coverage_pct, 0)
+        tm.record_tick(0.13, 30.0, 0.0)  # dt > 0.5 -> begins again
+        self.assertEqual(tm.coverage_pct, 0)
 
 
 class TestSanitizeFilename(unittest.TestCase):

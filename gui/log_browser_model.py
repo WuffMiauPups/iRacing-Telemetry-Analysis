@@ -63,8 +63,11 @@ def _count_laps(session_dir):
     try:
         with open(path, 'r', encoding='utf-8') as f:
             reader = csv.reader(f)
-            _ = next(reader, None)  # header
-            return sum(1 for _ in reader)
+            header = next(reader, None) or []
+            rows = list(reader)
+        if rows and 'LapsDone' in header:
+            return int(rows[-1][header.index('LapsDone')])
+        return len(rows)  # older recordings do not tell which rows count
     except Exception:
         return None
 

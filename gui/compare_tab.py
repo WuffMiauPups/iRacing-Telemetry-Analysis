@@ -249,7 +249,7 @@ class CompareTab(QWidget):
         default_index = 0
         for i, ln in enumerate(cs.valid_laps):
             lt = cs.lap_times.get(ln)
-            label = f'R{ln}   {_fmt_time(lt)}'
+            label = f'{cs.labels[ln]}   {_fmt_time(lt)}'
             if ln == cs.best_lap:
                 label += '   ★'
                 default_index = i
@@ -288,7 +288,7 @@ class CompareTab(QWidget):
                 cs.car_name or '',
             ]
             parts = [p for p in parts if p]
-            lap_txt = f'R{lap} {_fmt_time(cs.lap_times.get(lap))}'
+            lap_txt = f'{cs.labels.get(lap, "R—")} {_fmt_time(cs.lap_times.get(lap))}'
             theo_txt = (f'Theo {_fmt_time(cs.theoretical_best)}'
                         if cs.theoretical_best is not None else 'Theo —')
             color = COLOR_A if tag == 'A' else COLOR_B
