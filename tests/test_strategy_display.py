@@ -22,7 +22,7 @@ class Display:
 
 @pytest.fixture
 def worker(monkeypatch):
-    monkeypatch.setattr(driver, 'Driver', lambda track, car, numbers, hz: SimpleNamespace(numbers=numbers))
+    monkeypatch.setattr(driver, 'Driver', lambda track, car, numbers, hz, tank=None: SimpleNamespace(numbers=numbers, tank=tank))
     monkeypatch.setattr(driver, 'LiveDriver', Display)
     obj = TelemetryWorker()
     obj.recorder = SimpleNamespace(listeners=[])
@@ -75,6 +75,22 @@ def test_a_changed_field_only_refreshes_the_car_numbers(worker):
     worker._sync_display()
     assert worker._display is first and not first.closed
     assert first.engine.numbers == {0: '26', 1: '77'}
+
+
+def test_the_display_knows_what_the_tank_holds(worker):
+    size = dict(DriverCarFuelMaxLtr=104.0, DriverCarMaxFuelPct=.2)
+    worker._sync_display()
+    assert worker._display.engine.tank is None  # not known yet
+    worker.conn.driver_info.update(size)
+    worker._sync_display()
+    assert worker._display.engine.tank == pytest.approx(20.8)
+    worker.conn.driver_info = None  # cannot be read for a moment
+    worker._sync_display()
+    assert worker._display.engine.tank == pytest.approx(20.8)
+    race(worker, number=3)
+    worker.conn.driver_info.update(size)
+    worker._sync_display()  # the next race knows it from the start
+    assert worker._display.engine.tank == pytest.approx(20.8)
 
 
 def test_unreadable_session_data_changes_nothing(worker):

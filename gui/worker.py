@@ -54,6 +54,12 @@ def _car(info):
                  if d.get('CarIdx') == info.get('DriverCarIdx')), None)
 
 
+def _tank(info):
+    """The litres the tank may hold in this session, None while that is not known."""
+    return (float(info.get('DriverCarFuelMaxLtr') or 0)
+            * float(info.get('DriverCarMaxFuelPct') or 0)) or None
+
+
 def _create_session_dir(track_name, session_type):
     date_str = datetime.now().strftime('%Y-%m-%d_%H-%M')
     safe_track = ''.join(c if c.isalnum() or c in ' -_' else '_'
@@ -324,6 +330,7 @@ class TelemetryWorker(QObject):
                         and track in (None, 'monza full') and car in (None, 'Ferrari 296 GT3')):
                     if numbers:
                         self._display.engine.numbers = numbers
+                    self._display.engine.tank = _tank(info) or self._display.engine.tank
                     return
                 self.recorder.listeners.remove(self._display.take)
                 self._display.close()
@@ -331,7 +338,7 @@ class TelemetryWorker(QObject):
             if not race or track != 'monza full' or car != 'Ferrari 296 GT3':
                 return
             from engineer.strategy.driver import Driver, LiveDriver
-            self._display = LiveDriver(Driver(track,car,numbers,config.SAMPLE_HZ),number)
+            self._display = LiveDriver(Driver(track,car,numbers,config.SAMPLE_HZ,_tank(info)),number)
             self.recorder.listeners.append(self._display.take)
         except Exception as exc:
             print(f'[worker] Strategy display unavailable: {exc}')
@@ -357,12 +364,10 @@ class TelemetryWorker(QObject):
         """
         try:
             info = self.conn.driver_info or {}
-            capacity = (float(info.get('DriverCarFuelMaxLtr') or 0)
-                        * float(info.get('DriverCarMaxFuelPct') or 0)) or None
             reserve, refuel = self.fuel_settings
             car = _car(info)
             cost = STOP_COST.get((car, (self.conn.weekend_info or {}).get('TrackName')))
-            return self.advisor.advice(time.time(), capacity, reserve, refuel, cost, TYRE_TIME.get(car))
+            return self.advisor.advice(time.time(), _tank(info), reserve, refuel, cost, TYRE_TIME.get(car))
         except Exception as e:
             message = f'{type(e).__name__}: {e}'
             if message != self._fuel_error:
