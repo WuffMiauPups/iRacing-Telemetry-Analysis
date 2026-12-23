@@ -423,11 +423,10 @@ def get_lap_times(session_dir):
 def get_lap_times_from_summary(session_dir):
     """Read per-lap times from `lap_summary.csv` in the session directory.
 
-    Returned keys are 0-based to match the tick-data `Lap` column
-    (`continuous_lap`). `data_logger.py` writes the summary `Lap` as
-    `continuous_lap + 1` (1-based for display), so we subtract one here
-    — that way callers can look up times by the same lap number they
-    find in `load_and_group_laps()` / `load_with_metadata()`.
+    Returned keys are 0-based to match the tick-data `Lap` column. Only old
+    recordings, whose ticks hold no lap times, are read here; their rows
+    are numbered from 1, so we subtract one — that way callers can look up
+    times by the same lap number they find in `load_with_metadata()`.
     """
     lap_times = {}
     summary_path = os.path.join(session_dir, 'lap_summary.csv')

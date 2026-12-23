@@ -65,7 +65,8 @@ def test_a_level_set_by_the_sim_is_not_burned(tmp_path, session, time, level):
     after = [(-1, -1.0, level, False), (0, .05, level, True), (0, .9998, level - 1.4, False),
              (1, .0002, level - 1.5, False), (1, .5, level - 2.5, False),
              (1, .9998, level - 3.6, False), (2, .0002, level - 3.7, False)]
-    _, total, per_lap = record(tmp_path, (0, 100.0, before), (session, time, after))
+    used, total, per_lap = record(tmp_path, (0, 100.0, before), (session, time, after))
+    assert used == pytest.approx([.1, 2.0, 1.0, 0, 1.5, 2.2])
     assert total == '6.80 L'  # 3.1 and 3.7 l
     assert per_lap == '2.10 L'  # 2.0 l before and 2.2 l after
 

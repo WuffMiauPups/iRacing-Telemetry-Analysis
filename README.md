@@ -58,10 +58,10 @@ compare tab puts two sessions side by side.
 ### Data logging (always on)
 
 - **All-channel recording** (`channels/`) every variable in the sim's live memory at the full 60 Hz, including the per-car arrays of all opponents and the 360 Hz steering torque. Compressed, lossless, one file per minute. The Data Center reads it like an IBT file.
-- **Detailed CSV** (`telemetry_detailed.csv`) 60 channels at 60 Hz for the Analyze and Compare tabs: speed, throttle, brake, gear, RPM, steering angle + torque, position, class position, current / last / best lap times, gaps ahead / behind, incidents, fuel level & usage, lateral / longitudinal acceleration, yaw / pitch / roll, velocity XYZ, oil temp & pressure, water temp, voltage, session flags, pit status, delta-to-best-lap.
-- **Lap summary CSV** (`lap_summary.csv`) per-lap aggregated stats: lap time, position change, fuel used, avg / max speed, gear shifts.
+- **Detailed CSV** (`telemetry_detailed.csv`) 61 channels at 60 Hz for the Analyze and Compare tabs: speed, throttle, brake, gear, RPM, steering angle + torque, position, class position, current / last / best lap times, gaps ahead / behind, incidents, fuel level & usage, lateral / longitudinal acceleration, yaw / pitch / roll, velocity XYZ, oil temp & pressure, water temp, voltage, session flags, pit status, delta-to-best-lap.
+- **Lap summary CSV** (`lap_summary.csv`) per-lap aggregated stats under the sim's own lap number: lap time, place and places gained, fuel used, avg / max speed, gear shifts. `LapsDone` counts the laps that are really driven: in a race those up to the finish, else from line to line.
 - **session_meta.json** track key, car name, session type, start time, official sector boundaries, car setup and the car / weekend data of the session header. No driver names or IDs. Written once at session start so post-session tools can reload the track layout without an iRacing connection.
-- **Continuous lap numbering** handles iRacing's lap-counter resets in Practice mode.
+- **Continuous lap numbering** (`Lap` of the detailed CSV) handles iRacing's lap-counter resets in Practice mode; `SimLap` beside it is the sim's own number.
 
 ---
 
@@ -70,8 +70,8 @@ compare tab puts two sessions side by side.
 ### Lap times
 
 iRacing publishes a lap's time up to ~2 s after the car has crossed the
-line. The logger holds each lap's `lap_summary.csv` row back until that
-value arrives, so the time lands on the lap it belongs to.
+line, and the place up to ~4 s after. The logger holds each lap's
+`lap_summary.csv` row back for 5 s, so both land on the lap they belong to.
 
 For analysis, lap times are read from the tick data
 (`lap_data.get_lap_times`) and cross-checked against the lap clock

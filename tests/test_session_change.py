@@ -666,7 +666,7 @@ def test_a_finished_recording_is_announced_when_its_files_are_whole(run, monkeyp
     ticks = [len(recording.ticks) for recording in result.recordings]
     assert seen.count('announced') == 3 and seen[-1] == 'announced'
     assert sorted(entry for entry in seen if entry != 'announced') == [
-        ('Lone Qualify', [], ticks[1]), ('Practice', ['1', '2'], ticks[0]), ('Race', [], ticks[2])]
+        ('Lone Qualify', [], ticks[1]), ('Practice', ['0', '1'], ticks[0]), ('Race', [], ticks[2])]
 
 
 def test_a_lap_finished_right_before_the_change_is_in_the_summary(run):
@@ -676,5 +676,5 @@ def test_a_lap_finished_right_before_the_change_is_in_the_summary(run):
                  finish=lambda folder, laps, track, kind: given.update({kind: laps}))
     with (result.recordings[0].path / 'lap_summary.csv').open(encoding='utf-8') as f:
         rows = list(csv.DictReader(f))
-    assert [row['Lap'] for row in rows] == ['1', '2'] and rows[-1]['LapTime'] == ''
+    assert [row['Lap'] for row in rows] == ['0', '1'] and rows[-1]['LapTime'] == ''
     assert [{name: lap[name] for name in rows[0]} for lap in given['Practice']] == rows

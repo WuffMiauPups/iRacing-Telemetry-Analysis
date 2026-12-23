@@ -4,7 +4,9 @@ import json
 import shutil
 import subprocess
 import sys
+import time
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from types import SimpleNamespace
 
 import pytest
 
@@ -27,8 +29,10 @@ def printed_to(path):
 
 
 @pytest.fixture
-def recording(tmp_path):
+def recording(tmp_path, monkeypatch):
     """Three and a half laps of 20 s: the folder and what the logger knows of the laps."""
+    clock = SimpleNamespace(time=lambda: 1000 + n / 60, monotonic=time.monotonic)
+    monkeypatch.setattr('telemetry.tick_source.time', clock)  # each tick comes in its time
     folder, sim, conn = tmp_path / '2026-01-01_10-00_Ring_Practice', FakeSim(CHANNELS), Connection()
     folder.mkdir()
     write_session_meta(folder, conn, 'Ring', 'Ring', 'Practice')
