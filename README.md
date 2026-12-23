@@ -98,6 +98,7 @@ between ticks using `LapCurrentLapTime`, anchored at (pct=0, t=0) and
 (pct=1, t=LapTime). Laps are rejected from the theoretical best if any of
 these integrity checks fail:
 
+- No official time: the sim did not score the lap.
 - Coverage < 90 % of the track (partial laps).
 - First recorded pct > 5 % or last pct < 99 % (S/F-crossing data gap).
 - `|last_LCLT − LapTime| > 0.5 s` (iRacing clock desync).

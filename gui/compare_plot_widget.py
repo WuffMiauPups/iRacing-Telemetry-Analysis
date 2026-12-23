@@ -86,10 +86,10 @@ class ComparePlotWidget(QWidget):
 
             if a_pcts is not None:
                 ax.plot(a_pcts, a_vals, color=COLOR_A, linewidth=1.6,
-                        alpha=0.95, label=f'A · R{lap_a}')
+                        alpha=0.95, label=f'A · {a.labels[lap_a]}')
             if b_pcts is not None:
                 ax.plot(b_pcts, b_vals, color=COLOR_B, linewidth=1.6,
-                        alpha=0.95, label=f'B · R{lap_b}')
+                        alpha=0.95, label=f'B · {b.labels[lap_b]}')
 
             if inv:
                 ax.invert_yaxis()

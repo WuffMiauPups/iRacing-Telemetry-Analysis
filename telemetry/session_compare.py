@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from telemetry.lap_data import (
-    load_with_metadata, drop_fragments, filter_laps, get_lap_times,
+    load_with_metadata, drop_fragments, filter_laps, get_lap_times, lap_labels,
 )
 from telemetry.mini_sectors import (
     compute_lap_sectors, compute_theoretical_best, N_MINI_SECTORS,
@@ -34,6 +34,7 @@ class CompareSession:
     session_type: Optional[str]
     car_name: Optional[str]
     laps: dict = field(default_factory=dict)                # {lap_num: ticks}
+    labels: dict = field(default_factory=dict)              # {lap_num: name to show}
     lap_times: dict = field(default_factory=dict)           # {lap_num: seconds}
     lap_sectors: dict = field(default_factory=dict)         # {lap_num: [21 × float|None]}
     valid_laps: list = field(default_factory=list)          # sorted lap nums, pit/outlap filtered
@@ -133,6 +134,7 @@ def load_compare_session(session_dir) -> Optional[CompareSession]:
         session_type=session_type,
         car_name=car_name,
         laps=kept,
+        labels=lap_labels(sized, lap_meta),
         lap_times={ln: lap_times.get(ln) for ln in kept},
         lap_sectors=lap_sectors,
         valid_laps=valid_laps,
