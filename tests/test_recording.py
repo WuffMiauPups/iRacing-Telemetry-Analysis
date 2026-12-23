@@ -1,5 +1,6 @@
 """From the shared memory to the Data Center, without a running sim."""
 import csv
+import ctypes
 import io
 import threading
 import time
@@ -149,6 +150,27 @@ def test_reader_thread_keeps_up_with_a_busy_consumer(sim, monkeypatch):
     got = numbers(reader.drain())
     assert got == sorted(set(got)) and got[-1] == 61
     assert reader.lost <= 3               # tolerate a stalled test machine
+
+
+def test_reader_thread_comes_first(monkeypatch):
+    seen, asked = [], threading.Event()
+
+    class Irsdk:
+        is_initialized = is_connected = False
+
+        def startup(self):
+            seen.append(ctypes.windll.kernel32.GetThreadPriority(ctypes.c_void_p(-2)))
+            asked.set()
+
+        def shutdown(self):
+            pass
+
+    monkeypatch.setattr('telemetry.tick_source.irsdk.IRSDK', Irsdk)
+    reader = TickReader()
+    reader.start()
+    assert asked.wait(10)
+    reader.stop()
+    assert seen[0] == 2  # THREAD_PRIORITY_HIGHEST
 
 
 class Connection(IRacingConnection):

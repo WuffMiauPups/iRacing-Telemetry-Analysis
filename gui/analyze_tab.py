@@ -72,6 +72,7 @@ class AnalyzeTab(QWidget):
         self._race_logs_dir = race_logs_dir
         self._current_session_dir = None
         self.garage = None
+        self.stale = False  # the list is older than the catalogue
         self._tb_total = None
         self._build_ui()
         self.refresh_logs()
@@ -201,7 +202,14 @@ class AnalyzeTab(QWidget):
         self.source.setCurrentIndex(0)
 
     def update_catalogue(self):
-        self.ibt.reload(self.garage.db)
+        self.stale = self.window().isVisible() and not self.isVisible()
+        if not self.stale:  # else another tab is open, and showEvent makes up for it
+            self.ibt.reload(self.garage.db)
+
+    def showEvent(self,event):
+        super().showEvent(event)
+        if self.stale:
+            self.update_catalogue()
 
     def reset_view(self):
         self._current_session_dir = None

@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -92,6 +93,7 @@ def test_index_selection_and_private_export(tmp_path,monkeypatch):
     monkeypatch.setattr("telemetry.garage.describe",describe)
     for name in ("ok","old"):
         (folder/f"{name}.ibt").touch()
+        os.utime(folder/f"{name}.ibt",(0,0))  # not being written any more
     scan(file,tmp_path,tmp_path)
     item=dict(kind="IBT",path="test",date="2027",meta=dict(meta,setup={"Wing":"6"}))
     prev,hits=candidates(db,item,clean())

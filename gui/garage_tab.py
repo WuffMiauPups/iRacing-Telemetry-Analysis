@@ -1,19 +1,23 @@
 """V2 Data Center: searchable source files, session notes and paired laps."""
 import csv
 import json
+import os
+import subprocess
+import sys
 import numpy as np
 from pathlib import Path
 
-from PySide6.QtCore import Qt,QThread,Signal,QTimer,QStandardPaths,QSettings
+from PySide6.QtCore import Qt,QProcess,QThread,Signal,QTimer,QStandardPaths,QSettings
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QTableWidget,
     QTableWidgetItem,QLabel,QLineEdit,QComboBox,QPushButton,QTabWidget,QSplitter,
     QAbstractItemView,QFileDialog,QCheckBox,QSpinBox,QPlainTextEdit,QMessageBox)
 
-from telemetry.garage import connect,scan,detail,comparable,pace
+from telemetry.garage import connect,detail,comparable,outdated,pace,set_priority
 from telemetry import channels
 from telemetry.lap_stats import LABELS
 from telemetry.engineering import exits,lap_data,warnings_for,pair_exits
+from telemetry.tick_source import in_front
 from gui.engineering_plot import EngineeringPlot
 from gui.calibration_tab import CalibrationTab
 from gui.style import text as ui_text, icon, LIME
@@ -112,21 +116,6 @@ def fill(w,rows):
         w.setUpdatesEnabled(True)
 
 
-class Importer(QThread):
-    progress = Signal(int,int)
-    failure = Signal(str)
-
-    def __init__(self,*args):
-        super().__init__()
-        self.args = args
-
-    def run(self):
-        try:
-            scan(*self.args, self.progress.emit, self.isInterruptionRequested)
-        except Exception as e:
-            self.failure.emit(str(e))
-
-
 class GarageTab(QWidget):
     reloaded = Signal()
     index_ready = Signal()
@@ -144,6 +133,7 @@ class GarageTab(QWidget):
         self.db = connect(self.dbfile)
         self.worker = self.a = self.b = self.alap = None
         self.records = []
+        self.stale = False  # the list is older than the records
         self.showing = []
         self.closing = False
         layout = QVBoxLayout(self)
@@ -273,7 +263,7 @@ class GarageTab(QWidget):
         self.delay.stop()
         self.reload()
         self.watch = QTimer(self,interval=45000)
-        self.watch.timeout.connect(self.start)
+        self.watch.timeout.connect(self.look)
         if auto:
             self.watch.start()
             QTimer.singleShot(100,self.start)
@@ -296,33 +286,55 @@ class GarageTab(QWidget):
             self.reset_a()
             self.start()
 
+    def look(self):
+        """Import if there is something new: no process every 45 s for nothing."""
+        if outdated({r["path"]:r["stamp"] for r in self.records},self.root,self.logs):
+            self.start()
+
     def start(self):
         if self.closing or self.worker is not None:
             return
         self._before = self.db.execute("PRAGMA data_version").fetchone()[0]
         self.prev_status = self.status.text()
-        self.failure = ""
-        self.worker = Importer(self.dbfile,self.root,self.logs)
-        self.worker.progress.connect(self.progress)
-        self.worker.failure.connect(self.failed)
+        self.output = ""
+        # In a process of its own: a thread that does not get its turn on a busy PC
+        # keeps the interpreter meanwhile, and the 60 Hz reader waits with it.
+        self.worker = QProcess(self)
+        self.worker.setWorkingDirectory(str(Path(__file__).resolve().parents[1]))
+        self.worker.setProcessChannelMode(QProcess.MergedChannels)
+        self.worker.readyRead.connect(self.progress)
+        self.worker.errorOccurred.connect(self.failed)
         self.worker.finished.connect(self.finished)
         self.rescan.setEnabled(False)
         self.browse.setEnabled(False)
-        self.worker.start(QThread.LowPriority)
+        with in_front():
+            self.worker.start(sys.executable,["-m","telemetry.garage",
+                *(os.path.abspath(p) for p in (self.dbfile,self.root,self.logs))])
+        if self.worker:  # else it did not start
+            # The sim and the live view come first.
+            set_priority(self.worker.processId(),subprocess.BELOW_NORMAL_PRIORITY_CLASS)
 
-    def progress(self,n,total):
-        self.status.setText(f"    Import   {n} / {total}")
+    def progress(self):
+        self.output += bytes(self.worker.readAll()).decode("utf-8","replace")
+        n,_,total = self.output.strip().rpartition("\n")[2].partition("/")
+        if n.isdigit() and total.isdigit():
+            self.status.setText(f"    Import   {n} / {total}")
 
-    def failed(self,msg):
-        self.failure = msg
+    def failed(self,error):
+        if error==QProcess.FailedToStart:  # finished does not come then
+            self.output = self.worker.errorString()
+            self.finished(-1)
 
-    def finished(self):
+    def finished(self,code,*_):
+        failure = (self.output.strip().rpartition("\n")[2] or "Einlesen abgebrochen") if code else ""
         self.worker.deleteLater()
         self.worker = None
         if not self.closing:
-            if self.failure or not self.records or self.changed():
-                self.reload()
-            else:
+            with in_front():
+                new = failure or not self.records or self.changed()
+                if new:
+                    self.reload()
+            if not new:
                 self.status.setText(self.prev_status)
                 if self.db.total_changes!=getattr(self,"_previous_changes",None) or self._before!=self.db.execute("PRAGMA data_version").fetchone()[0]:
                     self.index_ready.emit()
@@ -331,8 +343,8 @@ class GarageTab(QWidget):
                     self.refresh()
             self.rescan.setEnabled(True)
             self.browse.setEnabled(True)
-            if self.failure:
-                self.status.setText(self.failure)
+            if failure:
+                self.status.setText(failure)
 
     def shutdown(self):
         if self.closing:
@@ -343,8 +355,11 @@ class GarageTab(QWidget):
         self.watch.stop()
         self.delay.stop()
         if self.worker:
-            self.worker.requestInterruption()
-            self.worker.wait()
+            # It cannot end before it gets its turn: with low priority that takes
+            # seconds on a busy PC.
+            set_priority(self.worker.processId(),subprocess.NORMAL_PRIORITY_CLASS)
+            self.worker.kill()
+            self.worker.waitForFinished(3000)
         if self.job is not None:
             self.job.wait()
         self.db.close()
@@ -358,9 +373,16 @@ class GarageTab(QWidget):
         errors = sum(bool(r["error"]) for r in self.records)
         self.status.setText(f"    {nums[0]} IBT    /    {nums[1]} CSV    /    {nums[2]} Setups    ·    {errors} Hinweise")
         self.status.setToolTip(str(self.root))
-        self.filter()
+        self.stale = self.window().isVisible() and not self.isVisible()
+        if not self.stale:  # else another tab is open, and showEvent makes up for it
+            self.filter()
         self.reloaded.emit()
         self.index_ready.emit()
+
+    def showEvent(self,event):
+        super().showEvent(event)
+        if self.stale:
+            self.filter()
 
     def open_recording(self,path):
         if not path:
@@ -377,6 +399,7 @@ class GarageTab(QWidget):
                 break
 
     def filter(self):
+        self.stale = False
         k = self.kind.currentText()
         words = self.query.text().casefold().split()
         self.clean.setEnabled(k in ("IBT","CSV"))

@@ -7,10 +7,12 @@ whole. Each tick is therefore consistent in itself, and slow consumers
 Ticks that fall out of the full queue are counted like the ones never seen.
 """
 
+import ctypes
 import struct
 import threading
 import time
 from collections import deque, namedtuple
+from contextlib import contextmanager
 
 import irsdk
 import numpy as np
@@ -179,6 +181,23 @@ class BufferRing:
         return ticks
 
 
+def come_first(level=2):  # THREAD_PRIORITY_HIGHEST
+    """On a busy PC ticks would be gone before the turn of this thread comes."""
+    kernel = ctypes.WinDLL('kernel32')
+    kernel.GetCurrentThread.restype = ctypes.c_void_p
+    kernel.SetThreadPriority(ctypes.c_void_p(kernel.GetCurrentThread()), level)
+
+
+@contextmanager
+def in_front():
+    """For work that keeps the interpreter: the reader waits until this thread had its turn."""
+    come_first()
+    try:
+        yield
+    finally:
+        come_first(0)  # THREAD_PRIORITY_NORMAL
+
+
 class TickReader(threading.Thread):
     """Collects every sim tick in the background until it is drained."""
 
@@ -256,6 +275,7 @@ class TickReader(threading.Thread):
             self.join(timeout=2)
 
     def run(self):
+        come_first()
         ir = irsdk.IRSDK()
         next_check = 0.0
         while not self._stop_event.is_set():
