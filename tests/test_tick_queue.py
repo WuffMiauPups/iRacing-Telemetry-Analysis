@@ -1,12 +1,16 @@
 """Ticks that fall out of the reader's full queue are counted and placed, and
-no other thread ever sees a state in between.
+no other thread ever sees a state in between. Which ticks go on from the one
+before, and which begin something else.
 
 The queue is made a few ticks long. SessionTick runs 5 ahead of the sim's
 counter, so the two cannot be mixed up. Expected values are counted by hand."""
 import json
 import threading
 import time
+from itertools import count
 from types import SimpleNamespace
+
+import pytest
 
 import config
 from engineer.data.continuity import held
@@ -14,7 +18,7 @@ from gui.style import Shell
 from gui.worker import TelemetryWorker
 from telemetry.channel_archive import ChannelArchive
 from telemetry.recorder import SessionRecorder
-from telemetry.tick_source import BufferRing, TickReader
+from telemetry.tick_source import BufferRing, Moment, TickReader, how_far
 from telemetry.track_map import TrackMapper
 from tests.fake_sim import CHANNELS, FakeSim, drive
 from tests.test_recording import Connection
@@ -59,7 +63,7 @@ def test_no_access_waits_for_itself():
     # The lock cannot be entered twice: whoever holds it must not ask for it
     # again. First in the file, because every later test would hang, not fail.
     reader = TickReader()
-    for access in (lambda: reader.lost, lambda: reader.gaps, reader.drain, reader._drop_ring):
+    for access in (lambda: reader.lost, lambda: reader.gaps, reader.drain, reader._drop_ring, lambda: reader.cut([])):
         thread = threading.Thread(target=access, daemon=True)
         thread.start()
         thread.join(2)
@@ -177,6 +181,55 @@ def test_numbers_that_come_again_after_a_restart_of_the_counter(monkeypatch):
     # stays in front although another 12 is still in the queue.
     assert numbers(reader.drain()) == [11, 12, 13]
     assert short(reader.gaps) == [(12, 1, False), (11, 2, True)]
+
+
+@pytest.mark.parametrize('last, ticks, far, reached', [
+    ((0, 100), [(0, 101), (0, 102)], 2, 102),
+    ((0, 100), [(0, 160), (0, 161)], 2, 161),             # 59 are lost
+    ((0, 100), [(0, 161), (0, 162)], 0, 100),             # 60 are: a second and more is a break
+    ((0, 100), [(0, 101), (0, 50), (0, 51)], 1, 101),     # the counter began again
+    ((0, 100), [(0, 101), (1, 102), (1, 103)], 1, 101),   # the next session of the server
+    ((0, 100), [(0, 101), (7, 102), (0, 103)], 3, 103),   # a slip
+    ((0, 100), [(0, 101), (0, 900), (0, 103)], 3, 103),   # another one
+    ((0, 100), [(7, 101), (1, 102), (1, 103)], 1, 100),   # one right before the next session
+    ((0, 100), [(0, 101), (1, 102)], 1, 101),             # not to be told yet
+    ((None, None), [(2, 5), (2, 6)], 2, 6),
+    ((1, None), [(1, 5), (1, 6)], 2, 6),
+    ((1, None), [(0, 5), (0, 6)], 0, None)])
+def test_how_far_ticks_go_on(last, ticks, far, reached):
+    sim = FakeSim({**FEW, 'SessionTime': ('d', 1)})
+    ring, given = BufferRing(sim.memory), []
+    for number, (session, tick) in enumerate(ticks, 1):
+        sim.publish(number, sim.pack({'SessionNum': session, 'SessionTick': tick, 'SessionTime': tick / 60}))
+        given += ring.read_new()
+    own, at = how_far(Moment(*last, None), given)
+    assert (own, at.tick) == (far, reached)
+    # Where no more are to come the newest one is told too, whatever it is.
+    alone = far == len(ticks) - 1
+    assert how_far(Moment(*last, None), given, more=False) == (len(ticks) if alone else far, at)
+
+
+@pytest.mark.parametrize('step', [1, 0])  # the clock may stand still between two batches
+def test_the_losses_are_handed_over_at_a_tick(monkeypatch, step):
+    sim, reader = FakeSim(FEW), small(monkeypatch, 4)
+    clock = count(1000, step)
+    monkeypatch.setattr('telemetry.tick_source.time', SimpleNamespace(time=lambda: next(clock), monotonic=time.monotonic))
+    connect(reader, sim)
+    # 15 is the first tick of another recording. Lost before it are 11 and 10, which falls out of the
+    # queue, right before it 14, and behind it 17 and 19, which nobody has drained yet.
+    feed(reader, sim, 10, 12, 13, 15, 16)
+    waiting = reader.drain()[2:]
+    feed(reader, sim, 18, 20)
+    assert short(reader.cut(waiting)) == [(12, 1, False), (12, 1, True)]
+    assert short(reader.gaps) == [(15, 1, False), (18, 1, False), (20, 1, False)] and reader.lost == 3
+    assert reader.cut(waiting) == [] and reader.lost == 3
+    # What nobody has drained yet comes later than everything drained.
+    assert short(reader.cut([])) == [(15, 1, False)] and reader.lost == 2
+    reader.drain()
+    assert short(reader.cut([])) == [(18, 1, False), (20, 1, False)] and reader.gaps == [] and reader.lost == 0
+    # So do ticks that have fallen out of the queue since then.
+    feed(reader, sim, 21, 22, 23, 24, 25)
+    assert reader.cut([]) == [] and reader.lost == 1
 
 
 class Watched(TickReader):

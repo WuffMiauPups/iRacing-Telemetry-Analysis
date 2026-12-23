@@ -4,11 +4,16 @@ Runs in its own QThread. Ten times per second it records all sim ticks (60 Hz)
 that arrived meanwhile, builds one snapshot dict, and emits it for the GUI. The loop
 logic is lifted from main.py and adapted so the worker can shut down
 responsively.
+
+Every session gets a recording of its own. A tick that does not simply follow
+the one before waits until it is clear which session it belongs to.
 """
 
 import os
+import threading
 import time
 import copy
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime
 
 from PySide6.QtCore import QObject, Signal, Slot
@@ -20,19 +25,22 @@ from telemetry.session import SessionMonitor
 from telemetry.track_map import TrackMapper
 from telemetry.track_db import get_track_key, load_sector_splits
 from telemetry.recorder import SessionRecorder
-from telemetry.session_summary import generate_session_summary
-from telemetry.lap_analysis import generate_lap_analysis
+from telemetry.finish import finish
 from telemetry.session_meta import write_session_meta
 from telemetry.session_history import get_track_pb
+from telemetry.tick_source import Moment, how_far, moment
 from engineer.strategy.advice import Advisor
 from engineer.strategy.fuel import STOP_COST, TYRE_TIME
 
 
 RACE_LOGS_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'race_logs')
 
-# Auto-finalize + stop the worker this many seconds after iRacing drops,
-# provided at least one completed lap was recorded.
+# Finish the recording this many seconds after iRacing drops, provided at
+# least one completed lap was recorded.
 AUTO_FINALIZE_DISCONNECT_SEC = 5
+# A sim that was started anew may still show the session data of before. This
+# long they get to change.
+SESSION_DATA_SEC = 5
 
 
 def _detect_session_type(conn):
@@ -82,6 +90,7 @@ class TelemetryWorker(QObject):
     """Owns the iRacing connection + telemetry state. Emits snapshot(dict)."""
 
     snapshot = Signal(dict)
+    recorded = Signal()  # a recording is finished, with its summary and images
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -89,12 +98,22 @@ class TelemetryWorker(QObject):
         # Reserve in litres and whether refuelling is allowed (None: not known).
         # Set from the GUI thread as one value, like stop().
         self.fuel_settings = (0.0, None)
+        # Lazily created so a paused-not-connected state is possible.
+        self.conn = None
+        self._reading = False  # whether the reader of the ticks was started
+        self._finishing = []   # threads that finish the recordings before
+        # What is known of the last session recorded, and what came after it.
+        self._place = (None, None, None)  # track, own car and server
+        self._track_name = 'Unknown'
+        self._session_type = 'Session'
+        self._track_pb = None
+        self._at = None        # the last tick, as a Moment
+        self._seam = False     # whether the next one has to be shown to go on from it
+        self._waiting = []     # ticks not known to belong to a recording
         self._clear()
 
     def _clear(self):
-        """Everything that belongs to one session."""
-        # Lazily created so a paused-not-connected state is possible.
-        self.conn = None
+        """Everything that belongs to one recording."""
         self.timing = None
         self.session = None
         self.track_mapper = None
@@ -104,14 +123,10 @@ class TelemetryWorker(QObject):
         self.data_logger = None
         self.advisor = None
         self._fuel_error = None
-        self._place = (None, None)  # track and own car, as far as known
-        self._moved = False         # whether the sim is somewhere else by now
+        self._unclear = None  # since when it is open what the waiting ticks belong to
 
-        self._track_name = 'Unknown'
-        self._session_type = 'Session'
         self._session_dir = None
         self._track_saved = False
-        self._track_pb = None
         self._cached_gap_ahead = None
         self._cached_gap_behind = None
         self._last_session_refresh = 0
@@ -122,20 +137,34 @@ class TelemetryWorker(QObject):
 
     @Slot()
     def run(self):
-        """Entry point posted by QThread.started. Runs until stop()."""
-        while True:
-            self._session()
-            if self._stop or not self._moved:
-                return
+        """Entry point posted by QThread.started. Records one session after the
+        other until stop()."""
+        self.conn = IRacingConnection()
+        self._emit_waiting("Warte auf iRacing …")
+        self._poll_startup()
+        more = not self._stop
+        while more:
             self._clear()
+            self._session()
+            more = self._await_next()
+        try:
+            self.conn.shutdown()
+        except Exception:
+            pass
+        for thread in self._finishing:
+            thread.join()
 
     def _session(self):
-        """One session from the connection to its finished files."""
+        """One recording from its first tick to its last."""
         try:
             self._setup()
             self._main_loop()
         except Exception as e:
             print(f"[worker] Loop aborted: {e}")
+            # Begun again it would most likely fail again, with a new folder each
+            # time. What still comes of this session is passed over.
+            self._seam = False
+            self._emit_waiting("Aufzeichnung nach einem Fehler beendet. Weiter mit der nächsten Session.")
         finally:
             try:
                 self._shutdown()
@@ -154,30 +183,37 @@ class TelemetryWorker(QObject):
     # Setup / shutdown
     # ------------------------------------------------------------------
     def _setup(self):
-        self.conn = IRacingConnection()
-        self._emit_waiting("Warte auf iRacing …")
-        self._poll_startup()
-        if self._stop:
-            return
+        if self._waiting:  # the first ticks of the session; none if the app was just started
+            self.conn.use_tick(self._waiting[0])
+            if self.conn.reader is not None:
+                self.conn.reader.cut(self._waiting)  # losses before them are none of its own
+        # What is recorded comes first: if a later step fails, the session counts as begun.
+        self._at, self._seam = Moment(self.conn.get('SessionNum'), None, None), False
+        self._place = self._where()
+        self._session_type = _detect_session_type(self.conn)
+        self.session = SessionMonitor(self.conn)
+        track_name = (self.session.get_session_info() or {}).get('track_name', 'Unknown')
+        if track_name != self._track_name:
+            self._track_name, self._track_pb = track_name, None
+        if not self._reading:
+            self._reading = True
+            self.conn.start_reader()
 
-        _track_key = get_track_key(self.conn.weekend_info)
-        self._place = _track_key, _car(self.conn.driver_info or {})
+        _track_key = self._place[0]
         splits = load_sector_splits(_track_key) if _track_key else None
 
         self.timing = TimingMonitor(self.conn, sector_splits=splits)
-        self.session = SessionMonitor(self.conn)
         self.track_mapper = TrackMapper()
 
         if _track_key and self.track_mapper.load_from_db(_track_key):
             self._track_saved = True
 
-        sess_info = self.session.get_session_info() or {}
-        self._track_name = sess_info.get('track_name', 'Unknown')
-        self._session_type = _detect_session_type(self.conn)
-        self._session_dir = _create_session_dir(self._track_name, self._session_type)
-        write_session_meta(self._session_dir, self.conn, _track_key,
-                            self._track_name, self._session_type)
-        self.recorder = SessionRecorder(self._session_dir, self.track_mapper)
+        # A busy disk can take seconds for a new folder. The display goes on meanwhile.
+        with ThreadPoolExecutor(1) as pool:
+            made = pool.submit(self._make_recorder, _track_key)
+            while not wait([made], .2).done:
+                self._emit_waiting("Aufzeichnung wird angelegt …", connected=True)
+        self.recorder = made.result()
         self._watch_fuel()
         if os.environ.get('IRACING_STRATEGY_SHADOW') == '1':
             try:
@@ -188,19 +224,32 @@ class TelemetryWorker(QObject):
                 self.recorder.listeners.append(self._shadow.take)
             except Exception as exc:
                 print(f'[worker] strategy measurement unavailable: {exc}')
-        self.conn.start_reader()
         self.data_logger = self.recorder.logger
         self._track_key = _track_key
-        # All-time PB at this track (scanned once at session start).
+        # All-time PB at this track. The first time its recordings are read, which
+        # takes seconds; only a quick answer is waited for.
+        thread = threading.Thread(target=self._look_up_pb, args=(self._track_name,), daemon=True)
+        thread.start()
+        thread.join(.2)
+
+    def _make_recorder(self, track_key):
+        self._session_dir = _create_session_dir(self._track_name, self._session_type)
+        write_session_meta(self._session_dir, self.conn, track_key,
+                            self._track_name, self._session_type)
+        return SessionRecorder(self._session_dir, self.track_mapper)
+
+    def _look_up_pb(self, track_name):
         try:
-            self._track_pb = get_track_pb(RACE_LOGS_DIR, self._track_name)
+            track_pb = get_track_pb(RACE_LOGS_DIR, track_name)
         except Exception as e:
             print(f"[worker] track PB lookup failed: {e}")
-            self._track_pb = None
+            return
+        if track_name == self._track_name:
+            self._track_pb = track_pb
 
     def _poll_startup(self):
-        """Like conn.connect(), but respects the stop flag so window-close
-        doesn't hang on a 2-second sleep inside pyirsdk."""
+        """Like conn.connect(), but looks more often and respects the stop flag,
+        so neither the live view nor window-close hangs on a 2-second sleep."""
         while not self._stop:
             try:
                 if self.conn.ir.startup():
@@ -210,36 +259,34 @@ class TelemetryWorker(QObject):
                     return
             except Exception:
                 pass
-            # Short sleeps so stop() is responsive.
-            for _ in range(10):
-                if self._stop:
-                    return
-                time.sleep(0.2)
+            time.sleep(0.5)
 
     def _shutdown(self):
-        # Session summaries (mirrors main.py finally block).
-        if self.data_logger is not None and self._session_dir is not None:
-            if not self._moved:  # else they are ticks of the next session
-                self._record_ticks()
-            try:
-                self.data_logger.flush_pending_lap()
-                lap_data = self.data_logger.get_lap_data()
-                self.recorder.close()  # complete files before analysing them
-                if lap_data:
-                    generate_session_summary(
-                        self._session_dir, lap_data,
-                        track_name=self._track_name,
-                        session_type=self._session_type,
-                    )
-                    generate_lap_analysis(self._session_dir)
-            except Exception as e:
-                print(f"[worker] Summary generation failed: {e}")
+        if self.recorder is None:
+            return
+        self._record_ticks()
+        self.recorder.leave(self._waiting)
+        # Writing the last files takes up to a second, summary and images many.
+        # The next recording does not wait for them.
+        thread = threading.Thread(target=self._finish, daemon=True, args=(
+            self.recorder, self._session_dir, self._track_name, self._session_type))
+        self._finishing = [t for t in self._finishing if t.is_alive()] + [thread]
+        self.recorder = None
+        thread.start()
 
-        if self.conn is not None:
-            try:
-                self.conn.shutdown()
-            except Exception:
-                pass
+    def _finish(self, recorder, session_dir, track_name, session_type):
+        # Session summaries (mirrors main.py finally block).
+        try:
+            recorder.logger.flush_pending_lap()
+            laps = recorder.logger.get_lap_data()
+            recorder.close()  # complete files before analysing them
+            if recorder.driven:
+                finish(session_dir, laps, track_name, session_type)
+            else:
+                recorder.discard()
+        except Exception as e:
+            print(f"[worker] Finishing the recording failed: {e}")
+        self.recorded.emit()
 
     # ------------------------------------------------------------------
     # Main loop
@@ -260,9 +307,10 @@ class TelemetryWorker(QObject):
             if not is_connected:
                 if disconnect_at is None:
                     disconnect_at = now
-                    # What came before the break. Later ticks wait in the queue
-                    # until it is known where the sim is then.
-                    self._record_ticks()
+                    # What came before the break. Later ticks wait until it is
+                    # known where the sim is then.
+                    self._record_ticks(more=False)
+                    self._seam, self._unclear = True, None
                 elif (now - disconnect_at >= AUTO_FINALIZE_DISCONNECT_SEC
                       and self.data_logger is not None
                       and self.data_logger._continuous_lap > 0):
@@ -271,7 +319,7 @@ class TelemetryWorker(QObject):
                           f"Session wird automatisch finalisiert.")
                     self._emit_waiting(
                         "Session beendet — Analyse verfügbar im Analyze-Tab.")
-                    return  # run()'s finally runs _shutdown → plots + summary
+                    return  # _session() finishes the files, run() waits for iRacing
                 # Still disconnected: show waiting + poll.
                 self._emit_waiting("Warte auf iRacing …")
                 time.sleep(config.TICK_RATE)
@@ -280,20 +328,24 @@ class TelemetryWorker(QObject):
                 print(f"[worker] iRacing reconnected after {now - disconnect_at:.0f}s.")
                 disconnect_at = None
 
-            if self._elsewhere():
-                print('[worker] Andere Strecke oder anderes Auto. Neue Session.')
-                self._moved = True
-                return  # run() finishes this session and begins the next
             self._record_ticks()
+            another = self._elsewhere() or self._verdict()
+            if another:
+                print('[worker] Andere Session. Neue Aufzeichnung.')
+                self._seam = True
+                return  # _session() finishes the files, run() begins the next
+            if another is False:
+                self._go_on()
+                self._record_ticks()
 
             on_track = self.conn.get('IsOnTrack')
             on_track = bool(on_track) if on_track is not None else False
             player_idx = self.conn.get('PlayerCarIdx')
 
-            if now - self._last_session_refresh > config.SESSION_REFRESH:
+            if not self._waiting and now - self._last_session_refresh > config.SESSION_REFRESH:
                 self.conn.refresh_session_data()
                 self._last_session_refresh = now
-                # Session type can change between sessions (Practice→Qual→Race)
+                # The list of sessions may not have been readable at the start.
                 self._session_type = _detect_session_type(self.conn)
                 self._sync_display()
 
@@ -302,16 +354,87 @@ class TelemetryWorker(QObject):
 
             time.sleep(config.TICK_RATE)
 
-    def _elsewhere(self):
-        """Whether track or own car are others than at the start of the session.
+        # Stopped. Whether the last ticks go on will not be found out any more,
+        # the session number has to do.
+        self._record_ticks()
+        self._go_on()
+        self._record_ticks(more=False)
 
-        What cannot be read at the moment says nothing.
+    def _await_next(self):
+        """Wait until there is another session to record and it is clear which.
+
+        After a longer break that may also be the same one. False if the worker
+        is stopped before.
         """
-        now = get_track_key(self.conn.weekend_info), _car(self.conn.driver_info or {})
-        moved = any(a and b and a != b for a, b in zip(self._place, now))
+        while True:
+            self._record_ticks()
+            self._seam = self._seam or self._elsewhere()
+            another = self._verdict()
+            if another or another is False and self._seam:
+                return True
+            if another is False:
+                self._go_on()
+            if self._stop:
+                return False
+            if len(self._waiting) > 1:  # the sim is there, but what it does is not clear yet
+                self._emit_waiting("Session wird erkannt …", connected=True)
+            else:
+                self._emit_waiting("Warte auf iRacing …")
+            time.sleep(config.TICK_RATE)
+            if self.conn.connected:
+                try:
+                    self.conn.check_connection()
+                except Exception:
+                    pass
+            else:
+                gone_at = time.time()
+                self._poll_startup()
+                self._unclear = None
+                if time.time() - gone_at >= AUTO_FINALIZE_DISCONNECT_SEC:
+                    self._seam = True
+
+    def _where(self):
+        weekend = self.conn.weekend_info
+        return (get_track_key(weekend), _car(self.conn.driver_info or {}),
+                (weekend or {}).get('SubSessionID'))
+
+    def _elsewhere(self):
+        """Whether track, own car or server are others than in the last recording.
+
+        What cannot be read at the moment says nothing. Without a server, in a
+        test drive or against the AI, its number is 0.
+        """
+        now = self._where()
+        moved = any(None not in (a, b) and a != b for a, b in zip(self._place, now))
         if not moved:
-            self._place = tuple(a or b for a, b in zip(self._place, now))
+            self._place = tuple(b if a is None else a for a, b in zip(self._place, now))
         return moved
+
+    def _verdict(self):
+        """Whether the ticks that wait are of another session than the ones before
+        them, None while that is not clear."""
+        if len(self._waiting) < 2:
+            return None
+        last, first = self._at, moment(self._waiting[0])
+        steps = 0 if last.tick is None else first.tick - last.tick
+        kind = self._session_kind(first.session)
+        other = first.session != last.session
+        moved = self._elsewhere() or not other and kind and self._session_type not in ('Session', kind)
+        if other:  # the next one of the same server, where the counter goes on
+            follows = 0 <= steps <= config.SAMPLE_HZ
+        else:  # the same one after a break, with its clock in step with the counter
+            follows = steps > 0 and abs(
+                steps - (first.time - last.time) * config.SAMPLE_HZ) <= config.SAMPLE_HZ
+        if kind is None or not (moved or follows):
+            self._unclear = self._unclear or time.time()
+            if time.time() - self._unclear < SESSION_DATA_SEC:
+                self.conn.refresh_session_data()
+                return None
+        return bool(moved or other)
+
+    def _go_on(self):
+        """Take the ticks that wait for ones of the same session."""
+        self._at, self._seam, self._unclear = Moment(self._at.session, None, None), False, None
 
     def _sync_display(self):
         # Only the supported race gets the secondary, bounded consumer.
@@ -343,9 +466,18 @@ class TelemetryWorker(QObject):
         except Exception as exc:
             print(f'[worker] Strategy display unavailable: {exc}')
 
-    def _record_ticks(self):
-        self.recorder.process(self.conn, gap_ahead=self._cached_gap_ahead,
-                              gap_behind=self._cached_gap_behind)
+    def _record_ticks(self, more=True):
+        """Record the ticks that go on from the last one, the others wait. Without
+        a recording they are passed over. `more` is False where a break begins."""
+        new = self.conn.drain_ticks()
+        self._waiting += new
+        own, self._at = (0, self._at) if self._seam else how_far(self._at, self._waiting, more)
+        ticks, self._waiting = self._waiting[:own], self._waiting[own:]
+        if self.recorder is not None:
+            self.recorder.process(self.conn, gap_ahead=self._cached_gap_ahead,
+                                  gap_behind=self._cached_gap_behind, ticks=ticks)
+        if new:
+            self.conn.use_tick(new[-1])  # the display does not wait
 
     def _watch_fuel(self):
         """Let the strategy see every tick the recorder gets."""
@@ -556,9 +688,9 @@ class TelemetryWorker(QObject):
             'sectors_best_total': sectors_best_total,
         }
 
-    def _emit_waiting(self, msg):
+    def _emit_waiting(self, msg, connected=False):
         self.snapshot.emit({
-            'connected': False,
+            'connected': connected,
             'on_track': False,
             'player_idx': None,
             'session_info': None,

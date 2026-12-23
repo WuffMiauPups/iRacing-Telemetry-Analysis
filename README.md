@@ -29,7 +29,8 @@ compare tab puts two sessions side by side.
 - **Timing panel** car ahead + you + car behind, with gaps, per-lap delta, sector times, and "will catch / will be caught in ~N laps" projections.
 - **Track map** live positions of all cars, coloured by classification position.
 - **Car-status panel** RPM, oil temp, water temp, voltage, with green/yellow/red threshold coloring.
-- **Auto-finalize** 5 s after iRacing disconnects, if you completed ≥ 1 lap, the session finalizes automatically (plots + summaries). No Ctrl+C required.
+- **One recording per session** practice, qualifying and race get a folder each, and so does every change of server, track or car. The plots and summaries of the one before are made while the next one is already being recorded.
+- **Auto-finalize** 5 s after iRacing disconnects, if you completed ≥ 1 lap, the recording is finished. When iRacing comes back, the app goes on by itself.
 
 ### Analyze tab (post-session)
 
@@ -214,8 +215,9 @@ On Windows you can also double-click `start_telemetry.bat`: it installs
 missing packages on the first run and starts the GUI.
 
 Start iRacing first. The Live tab populates within a second of going
-on-track. Close iRacing when you're done with a session — the tool
-auto-finalizes after 5 seconds. Your session's folder will contain:
+on-track. Leave the app running for as long as you drive: a recording is
+finished when the next session begins, or 5 seconds after iRacing closes.
+Each session's folder will contain:
 
 - `channels/` — every live channel at 60 Hz (compressed)
 - `telemetry_detailed.csv` — 60 Hz tick data for the analysis tabs
@@ -325,7 +327,7 @@ iRacing (shared memory)
                                        ├─► CarStatusPanel
                                        └─► sector-delta + PB labels
 
-on session end (iRacing closes / worker.stop):
+on session end (next session / iRacing closes / worker.stop), in a process of its own (telemetry.finish):
   └─► generate_session_summary  ──► session_summary.txt, position_graph.png
   └─► generate_lap_analysis     ──► lap_analysis.png, lap_delta_analysis.png,
                                      mini_sectors.png, brake_throttle_variance.png

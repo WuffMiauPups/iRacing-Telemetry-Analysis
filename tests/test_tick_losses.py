@@ -6,10 +6,12 @@ The recordings are made up through tests/fake_sim.py. The sim's counter runs
 position below is counted by hand from the planted losses, not taken from
 the code."""
 import json
+import struct
 import time
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from engineer.data.continuity import continuity, main
 from gui.style import Shell
@@ -128,6 +130,30 @@ def test_the_file_holds_the_planted_losses_and_the_archive_agrees(tmp_path, caps
         'Vom Leser festgehalten: 7 verlorene Ticks in 4 Lücken'
 
 
+def test_two_recordings_with_one_reader_keep_their_own_losses(tmp_path):
+    sim, conn = FakeSim(CHANNELS), Connection()
+    conn.reader = TickReader()
+    conn.reader._ring = BufferRing(sim.memory)
+    first, second = (SessionRecorder(tmp_path / name, TrackMapper()) for name in ('first', 'second'))
+    for n in range(1, 301):
+        if n not in MISSING:
+            sim.publish(n + 1000, sim.pack({**drive(n), 'SessionNum': 2}))
+            conn.pending += conn.reader._ring.read_new()
+        if n == 150:
+            first.process(conn, ticks=conn.pending[:-30])
+            conn.pending = conn.pending[-30:]
+        elif n == 282:  # 121 and what follows is of the second one, and half of it waits already
+            first.leave(conn.pending)
+            assert [gap['session_tick'] for gap in conn.reader.gaps] == [211, 281] and conn.reader.lost == 3
+            second.process(conn)
+    second.process(conn)
+    first.close()  # beside the second one, and later than its losses
+    second.close()
+    assert [without_time(written(tmp_path / name)['gaps']) for name in ('first', 'second')] == [EXPECTED[:2], EXPECTED[2:]]
+    assert [written(tmp_path / name)['lost'] for name in ('first', 'second')] == [4, 3]
+    assert [ChannelArchive.find(tmp_path / name)['SessionTick'][0] for name in ('first', 'second')] == [1, 121]
+
+
 def test_no_empty_tick_gets_behind_the_reader(tmp_path):
     sim = FakeSim(CHANNELS)
     conn = Connection()
@@ -175,6 +201,28 @@ def test_losses_in_one_batch_are_kept_one_by_one():
         ring.read_new()
     assert without_time(ring.gaps) == [
         {'tick': 3, 'lost': 1, 'session_tick': None, 'session': None}]
+
+
+@pytest.mark.parametrize('before', (None, 900))
+@pytest.mark.parametrize('first', (1, 2, 5157))
+def test_nothing_is_lost_before_the_first_tick_of_a_sim(first, before):
+    sim = FakeSim(CHANNELS)
+    ring = BufferRing(sim.memory)
+    if before:  # the reader has seen a session already
+        sim.publish(before, sim.pack(drive(before)))
+        assert len(ring.read_new()) == 1
+        # The sim starts over: no number, nothing in the buffers.
+        for i in range(sim.BUFFERS):
+            struct.pack_into('<3i', sim.memory, 48 + 16 * i, 0, sim.first_buffer + i * sim.row_size, 0)
+        sim.memory[sim.first_buffer:] = bytes(sim.BUFFERS * sim.row_size)
+    for _ in range(3):
+        assert ring.read_new() == []
+    sim.publish(first, sim.pack(drive(first)))
+    assert [tick.number for tick in ring.read_new()] == [first]
+    assert (ring.lost, ring.gaps) == (0, [])
+    sim.publish(first + 3, sim.pack(drive(first + 3)))  # from then on every one counts
+    ring.read_new()
+    assert (ring.lost, [gap['tick'] for gap in ring.gaps]) == (2, [first + 3])
 
 
 def test_a_failing_write_does_not_stop_the_recording(tmp_path, monkeypatch, capsys):

@@ -4,10 +4,15 @@ mapper. Shared by the GUI worker and the terminal version."""
 import json
 import math
 import os
+from types import SimpleNamespace
 
 from telemetry.channel_archive import ChannelRecorder
 from telemetry.session_meta import capture_setup
 from telemetry.data_logger import DataLogger
+
+# All that is in the folder if nobody drove, next to the empty one of the archive.
+UNDRIVEN = {'session_meta.json', 'setup_history.jsonl', 'tick_losses.json',
+            'telemetry_detailed.csv', 'lap_summary.csv'}
 
 
 class SessionRecorder:
@@ -16,6 +21,7 @@ class SessionRecorder:
         self.archive = ChannelRecorder(session_dir)
         self.track_mapper = track_mapper
         self.listeners = []  # called with every tick, on track or not
+        self.driven = False  # whether a tick on track came, no matter if it could be written
         self._reported = set()
         self._folder = session_dir
         self._last_setup = None
@@ -23,19 +29,22 @@ class SessionRecorder:
         self._reader = None
         self._written = None  # tick losses last written to the folder
 
-    def process(self, conn, gap_ahead=None, gap_behind=None):
-        """Record all ticks that arrived since the last call.
+    def process(self, conn, gap_ahead=None, gap_behind=None, ticks=None):
+        """Record all ticks that arrived since the last call, or those given.
 
         Afterwards `conn` reads from the newest of them.
         """
         received = False
-        for tick in conn.drain_ticks():
+        for tick in conn.drain_ticks() if ticks is None else ticks:
             received = True
             conn.use_tick(tick)
             for listener in self.listeners:
                 self._guard(listener, tick)
+            if not conn.get('IsOnTrack'):
+                continue
+            self.driven = True
             player_idx = conn.get('PlayerCarIdx')
-            if not conn.get('IsOnTrack') or player_idx is None:
+            if player_idx is None:
                 continue
             self._guard(self.logger.log_tick, conn, player_idx, gap_ahead=gap_ahead,
                         gap_behind=gap_behind, now=tick.time)
@@ -86,8 +95,24 @@ class SessionRecorder:
                 self._reported.add(message)
                 print(f'[recorder] {message}')
 
+    def leave(self, ticks):
+        """Let go of the reader, which goes on for another recording: `ticks` are
+        those of it that came already. close() can run beside that one then."""
+        if self._reader is not None:
+            self._reader = SimpleNamespace(gaps=self._reader.cut(ticks))
+
     def close(self):
         if self._reader is not None:
             self._guard(self._write_losses)
         self.archive.close()
         self.logger.close()
+
+    def discard(self):
+        """Remove the folder of a closed recording nobody drove in. If it holds
+        anything that was not made here, it stays as it is."""
+        names = set(os.listdir(self._folder)) - {self.archive.folder.name}
+        if names <= UNDRIVEN:
+            os.rmdir(self.archive.folder)  # comes first, it fails if something is in there
+            for name in names:
+                os.remove(os.path.join(self._folder, name))
+            os.rmdir(self._folder)

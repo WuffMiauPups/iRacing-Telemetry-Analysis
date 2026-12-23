@@ -1,5 +1,7 @@
 import csv
 import os
+import queue
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -142,6 +144,45 @@ def _valid_lap_time(value):
     return value
 
 
+class _TickFile:
+    """The tick CSV, written by a thread of its own: on a busy disk one write can
+    take a second, and the live display must not stand still for that."""
+
+    def __init__(self, path):
+        self._file = open(path, 'w', newline='', encoding='utf-8')
+        self._rows = []
+        self._jobs = queue.Queue()
+        self._writer = threading.Thread(target=self._write_rows,
+                                        name='TickWriter', daemon=True)
+        self._writer.start()
+
+    def write(self, row):
+        self._rows.append(row)
+
+    def flush(self):
+        """Hand the rows over to the thread."""
+        self._jobs.put(''.join(self._rows))
+        self._rows = []
+
+    def close(self):
+        """Complete the file."""
+        self.flush()
+        self._jobs.put(None)
+        self._writer.join()
+
+    def _write_rows(self):
+        reported = False
+        while (rows := self._jobs.get()) is not None:
+            try:
+                self._file.write(rows)
+                self._file.flush()
+            except Exception as e:
+                if not reported:
+                    print(f'[data_logger] {type(e).__name__}: {e}')
+                reported = True
+        self._file.close()
+
+
 class DataLogger:
     """Logs telemetry data to CSV files.
 
@@ -163,7 +204,7 @@ class DataLogger:
 
         # Tick CSV
         self._tick_path = os.path.join(session_dir, 'telemetry_detailed.csv')
-        self._tick_file = open(self._tick_path, 'w', newline='', encoding='utf-8')
+        self._tick_file = _TickFile(self._tick_path)
         self._tick_writer = csv.DictWriter(self._tick_file, fieldnames=TICK_COLUMNS,
                                            extrasaction='ignore')
         self._tick_writer.writeheader()
@@ -481,7 +522,6 @@ class DataLogger:
         except Exception:
             pass
         try:
-            self._tick_file.flush()
             self._tick_file.close()
         except Exception:
             pass

@@ -75,6 +75,7 @@ class MainWindow(QMainWindow):
         self.worker.snapshot.connect(self.live_tab.on_snapshot, Qt.QueuedConnection)
         self.worker.snapshot.connect(self.strategy_tab.on_snapshot, Qt.QueuedConnection)
         self.worker.snapshot.connect(self.shell.update_status, Qt.QueuedConnection)
+        self.worker.recorded.connect(self.garage_tab.start, Qt.QueuedConnection)
         self.thread.start()
 
     def refresh_recent(self):
@@ -85,15 +86,18 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentWidget(self.garage_tab)
 
     def closeEvent(self, event):
+        self.hide()  # what is left to do needs no window
+        if self.thread is not None:
+            self.worker.stop()
         self.garage_tab.shutdown()
         if self.thread is None:
             super().closeEvent(event)
             return
-        self.worker.stop()
         self.thread.quit()
         # Finalization (session_summary + lap_analysis + mini_sectors +
         # variance plots) can take 10–30s on a 30-lap session. 60s gives
         # it plenty of headroom; bail gracefully if it somehow exceeds that.
+        # It runs in a process of its own, which comes to its end even then.
         if not self.thread.wait(60000):
             print("[app] Worker did not terminate within 60s — forcing close.",
                   flush=True)

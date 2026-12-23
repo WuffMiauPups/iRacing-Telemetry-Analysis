@@ -1,12 +1,14 @@
 """From the shared memory to the Data Center, without a running sim."""
 import csv
+import io
+import threading
 import time
 
 import numpy as np
 import pytest
 
 import config
-from telemetry import channels
+from telemetry import channels, data_logger
 from telemetry.channel_archive import ChannelArchive
 from telemetry.connection import IRacingConnection
 from telemetry.engineering import lap_data, subsamples
@@ -198,6 +200,77 @@ def test_csv_has_every_tick_and_the_lap_times(session):
     assert (times[1], times[2]) == (20.001, 20.002)
     with (session / 'lap_summary.csv').open() as f:
         assert [r['LapTime'] for r in csv.DictReader(f)] == ['', '20.001', '20.002', '']
+
+
+def recording(sim, folder, ticks):
+    """A recorder that got so many ticks and is still open."""
+    conn, ring = Connection(), BufferRing(sim.memory)
+    recorder = SessionRecorder(str(folder), TrackMapper())
+    for n in range(1, ticks + 1):
+        sim.publish(n, sim.pack(drive(n)))
+        conn.pending = ring.read_new()
+        recorder.process(conn)
+    return recorder
+
+
+def recorded(folder):
+    """The numbers of the ticks in the CSV."""
+    with (folder / 'telemetry_detailed.csv').open() as f:
+        return [round((float(row['SessionTime']) - 100) * 60) for row in csv.DictReader(f)]
+
+
+def before_each_write(monkeypatch, step):
+    """Let `step` run whenever the tick CSV is written to the disk."""
+    class Disk(io.FileIO):
+        def write(self, data):
+            step()
+            return super().write(data)
+
+    def opened(path, mode, **how):
+        if 'detailed' in path:
+            return io.TextIOWrapper(io.BufferedWriter(Disk(path, mode)), **how)
+        return open(path, mode, **how)
+    monkeypatch.setattr(data_logger, 'open', opened, raising=False)
+
+
+def test_the_recording_does_not_wait_for_a_busy_disk(sim, tmp_path, monkeypatch):
+    all_recorded, waited = threading.Event(), []
+
+    def busy():
+        waited.append(all_recorded.wait(5))
+        all_recorded.set()
+        time.sleep(.02)
+    before_each_write(monkeypatch, busy)
+    recorder = recording(sim, tmp_path, 600)
+    all_recorded.set()
+    recorder.close()
+    assert waited and all(waited)
+    assert recorded(tmp_path) == list(range(1, 601))
+
+
+def test_a_failing_disk_is_reported_once_and_does_not_end_the_file(sim, tmp_path, monkeypatch, capsys):
+    calls = []
+
+    def full_for_a_while():
+        calls.append(1)
+        if len(calls) in (2, 3, 5):
+            raise OSError(28, 'No space left on device')
+    before_each_write(monkeypatch, full_for_a_while)
+    recording(sim, tmp_path, 600).close()
+    rows = recorded(tmp_path)
+    assert len(calls) > 5 and rows[-60:] == list(range(541, 601))
+    assert rows == sorted(set(rows) & set(range(1, 601)))  # none is torn
+    assert capsys.readouterr().out.count('No space left') == 1
+
+
+def test_a_crash_costs_only_the_ticks_after_the_last_flush(sim, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, 'TICK_FLUSH_INTERVAL', 5)
+    recorder = recording(sim, tmp_path, 33)
+    until = time.time() + 5
+    while (lines := (tmp_path / 'telemetry_detailed.csv').read_bytes().count(b'\n')) < 31 and time.time() < until:
+        time.sleep(.01)
+    recorder.close()
+    assert lines == 31  # with the header
 
 
 def test_archive_is_lossless_across_parts(session):

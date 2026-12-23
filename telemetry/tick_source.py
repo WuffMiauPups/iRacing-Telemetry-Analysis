@@ -25,6 +25,8 @@ _FORMATS = ('B', '?', 'i', 'I', 'f', 'd')
 _DTYPES = ('u1', '?', '<i4', '<u4', '<f4', '<f8')
 
 Tick = namedtuple('Tick', 'number time layout data')
+# How far a session is; tick and time are None before the first tick of it.
+Moment = namedtuple('Moment', 'session tick time')
 
 
 def _text(raw):
@@ -46,6 +48,33 @@ def _empty(layout, data):
     """Whether nothing is in the tick: SessionTick is zero in no tick of a
     session under way."""
     return 'SessionTick' in layout and not layout.value(data, 'SessionTick')
+
+
+def moment(tick):
+    return Moment(*(tick.layout.value(tick.data, name)
+                    for name in ('SessionNum', 'SessionTick', 'SessionTime')))
+
+
+def goes_on(last, now):
+    """Whether `now` simply comes next: the sim counts its ticks through all
+    sessions of a server, and up to a second of them may be lost."""
+    return (last.session in (None, now.session)
+            and (last.tick is None or 0 < now.tick - last.tick <= config.SAMPLE_HZ))
+
+
+def how_far(last, ticks, more=True):
+    """How many of the ticks go on from the moment `last`, and the moment reached.
+
+    A single tick out of line is a slip and is counted along. The newest one may
+    be the first of something else as long as there are `more` to come.
+    """
+    moments = [moment(tick) for tick in ticks]
+    for n, now in enumerate(moments):
+        if goes_on(last, now):
+            last = now
+        elif goes_on(now, moments[n + 1]) if n + 1 < len(moments) else more:
+            return n, last
+    return len(ticks), last
 
 
 class Layout:
@@ -115,17 +144,19 @@ class BufferRing:
         if not table or header[6] <= 0:
             return []
         newest = max(entry[0][0] for entry in table)
-        if self._last is None or newest < self._last:
-            # First read, or the sim restarted its counter for a new session.
-            self._last = newest - 1
-        if newest == self._last:
+        if self._last is not None and newest < self._last:
+            self._last = None  # the sim restarted its counter for a new session
+        # Without a tick read yet the newest one is the first. A sim that is just
+        # starting has nothing in its memory, and nothing is lost before that.
+        last = newest - 1 if self._last is None else self._last
+        if newest == last:
             return []
 
         layout = self._current_layout(header)
         now = time.time()
         ticks = []
         for (number, offset, begin), i in sorted(table):
-            if number <= self._last:
+            if number <= last:
                 continue
             data = bytes(self._memory[offset:offset + layout.row_size])
             after, _, begun = _BUFFER.unpack_from(
@@ -139,14 +170,12 @@ class BufferRing:
                 continue
             ticks.append(Tick(number, now - (newest - number) / config.SAMPLE_HZ,
                               layout, data))
-        last = self._last
         for tick in ticks:
-            if tick.number - last > 1:
-                self.gaps.append(_gap(tick, tick.number - last - 1))
-            last = tick.number
-        if ticks:
-            self.lost += ticks[-1].number - self._last - len(ticks)
-            self._last = ticks[-1].number
+            missing = tick.number - last - 1
+            if missing:
+                self.gaps.append(_gap(tick, missing))
+                self.lost += missing
+            self._last = last = tick.number
         return ticks
 
 
@@ -186,15 +215,29 @@ class TickReader(threading.Thread):
             ticks = list(self._queue)
             self._queue.clear()
             if self._pushed_out:
-                # Behind every loss up to the first tick left, before the later
-                # ones. The number alone may repeat, the sim restarts its counter.
-                later = {(tick.number, tick.time) for tick in ticks[1:]}
-                at = len(self._gaps)
-                while at and (self._gaps[at - 1]['tick'], self._gaps[at - 1]['time']) in later:
-                    at -= 1
-                self._gaps.insert(at, {**_gap(ticks[0], self._pushed_out), 'queue': True})
+                # Behind every loss up to the first tick left, before the later ones.
+                self._gaps.insert(self._gaps_before(ticks[1:]),
+                                  {**_gap(ticks[0], self._pushed_out), 'queue': True})
                 self._pushed_out = 0
         return ticks
+
+    def cut(self, ticks):
+        """Hand over the losses before `ticks`, the drained ones that belong to
+        another recording already. `lost` and `gaps` go on without them."""
+        with self._lock:
+            self._take_gaps()
+            at = self._gaps_before([*ticks, *self._queue])
+            before, self._gaps = self._gaps[:at], self._gaps[at:]
+        return before
+
+    def _gaps_before(self, ticks):
+        """How many losses lie before the newest `ticks`. The number alone may
+        repeat, the sim restarts its counter."""
+        later = {(tick.number, tick.time) for tick in ticks}
+        at = len(self._gaps)
+        while at and (self._gaps[at - 1]['tick'], self._gaps[at - 1]['time']) in later:
+            at -= 1
+        return at
 
     def _add(self, ticks):
         with self._lock:
