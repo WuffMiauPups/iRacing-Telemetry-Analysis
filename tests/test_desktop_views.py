@@ -1,6 +1,6 @@
 """Regression checks for the timing overlays and dashboard."""
 import numpy as np
-from gui.chart_style import position_times
+from telemetry.mini_sectors import position_times
 
 
 def test_elapsed_curve_uses_seconds():

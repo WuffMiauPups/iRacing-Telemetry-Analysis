@@ -96,13 +96,22 @@ def axes(ax, grid="both"):
 
 
 def title(ax, line, pad=8):
-    ax.set_title(line, loc="left", fontsize=11, pad=pad, color=TEXT)
+    # Without y every drawing works out anew how high it has to go.
+    ax.set_title(line, loc="left", y=1, fontsize=11, pad=pad, color=TEXT)
+
+
+def empty(fig):
+    """Take everything off a chart. Its axes go first: clear() would reset each of them before it drops them."""
+    for ax in fig.axes:
+        ax.remove()
+    fig.clear()
+    fig.set_layout_engine("none")
+    return figure(fig)
 
 
 def message(fig, line, more=""):
     """An empty chart says what to do."""
-    fig.clear()
-    figure(fig)
+    empty(fig)
     fig.text(.5, .53 if more else .5, line, ha="center", va="center", color=TEXT, fontsize=14)
     if more:
         fig.text(.5, .46, more, ha="center", va="center", color=MUTED, fontsize=10)

@@ -250,7 +250,7 @@ gui/
   lap_plot_widget.py       Interactive overlay plot with corner zoom (inside the Analyse tab)
   log_browser_model.py     Tree model for race_logs/ browsing
   style.py                 Fonts, icons, controls and the navigation
-  chart_style.py           Buttons and time axis shared by the charts
+  chart_style.py           Captions, buttons and the canvas shared by the charts
   track_outline.py         The shape of a track, drawn from track_db/
 
 telemetry/
@@ -269,6 +269,7 @@ telemetry/
   mini_sectors.py          21-sector interpolation + theoretical-best math
   variance_analysis.py     Brake / throttle / steering event clustering
   race_report.py           The corners that cost the most time, and why, in sentences
+  drive.py                 One drive read and worked out for the Analyse tab, in a process of its own
   session_meta.py          session_meta.json read/write
   session_history.py       Cross-session PB scanner
   session_compare.py       Pure data layer for the Vergleich tab
@@ -315,7 +316,24 @@ on session end (next session / iRacing closes / worker.stop), in a process of it
   └─► generate_session_summary  ──► session_summary.txt, position_graph.png
   └─► generate_lap_analysis     ──► lap_analysis.png, lap_delta_analysis.png,
                                      mini_sectors.png, brake_throttle_variance.png
+
+on choosing a drive in the Analyse tab, in a process of its own (telemetry.drive):
+  └─► telemetry_detailed.csv or the .ibt file, read once ──► Drive (laps, curves, sectors, report)
+        └─► AnalyzeTab ──► the charts, built and drawn in helpings of 8 ms
 ```
+
+### Why nothing may stop the window
+
+The 60 Hz reader lives in the same process as the window, and Python lets only
+one of them work at a time. Whatever takes longer than about 50 ms therefore
+goes into a process of its own: importing recordings, the pictures of a finished
+session, and reading a drive for the Analyse tab, which takes 1 to 3 seconds.
+Drawing cannot leave the window's process. The canvas in `gui/chart_style.py`
+splits it: a chart is a generator that builds itself in parts, the canvas draws
+one element after the other, and after every 8 ms the window gets its turn. Until
+a picture is complete the old one stays, and a chart nobody sees is not drawn.
+The largest part that cannot be split is matplotlib working out the margins,
+20 to 25 ms.
 
 ## Limits
 

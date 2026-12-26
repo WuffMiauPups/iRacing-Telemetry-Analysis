@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 from matplotlib.figure import Figure
 
+from telemetry.drive import own, work_out
 from telemetry.lap_analysis import _delta_to_best, generate_lap_analysis
 from telemetry.lap_data import get_lap_times, get_lap_times_from_ticks, lap_spread, load_with_metadata
 from telemetry.mini_sectors import compute_lap_sectors, compute_theoretical_best, lap_time_curve
@@ -244,20 +245,24 @@ def app(monkeypatch):
 def test_lap_view_shows_no_lap_where_it_was_not_driven(app, tmp_path):
     from gui.lap_plot_widget import LapPlotWidget
     view = LapPlotWidget()
-    view.load_session(record(tmp_path, DRIVE, leave_out=['SimLap']))
+    view.show_drive(own(record(tmp_path, DRIVE, leave_out=['SimLap'])))
+    view.canvas.draw()
     for axes in view.figure.axes:
         for label, x, _ in lap_lines(axes):
             _, begin, end, _, _ = DRIVE[int(label[1:].split()[0])]
             assert begin - 1e-3 <= x.min() / 100 and x.max() / 100 <= end, (axes.get_ylabel(), label)
     laps, _, _ = load_with_metadata(tmp_path / 'telemetry_detailed.csv')
-    view.load_laps(laps, {})  # an iRacing file has no names
-    assert {label.split()[0] for axes in view.figure.axes for label, _, _ in lap_lines(axes)} == {f'R{n}' for n in laps}
+    names = {n: f'R{n}' for n in laps}
+    view.show_drive(work_out(laps, {}, {}, names, None))  # none of them has a time
+    view.canvas.draw()
+    assert {label.split()[0] for axes in view.figure.axes for label, _, _ in lap_lines(axes)} == {*names.values()}
     view.deleteLater()  # a view that lives on can crash Python at its end
 
 
 def test_app_shows_the_sims_lap_numbers(app, tmp_path, monkeypatch):
     from gui.analyze_tab import AnalyzeTab
     from gui.compare_tab import CompareTab
+    from tests.test_catalogue_import import wait
     folder = record(tmp_path / '2026-01-02_10-00_Track_Practice', *TWICE)
     before = record(tmp_path / '2026-01-01_10-00_Track_Practice', *TWICE, leave_out=['SimLap'])
 
@@ -269,6 +274,8 @@ def test_app_shows_the_sims_lap_numbers(app, tmp_path, monkeypatch):
     analysis = AnalyzeTab(tmp_path)
     for session, expected in (folder, NUMBERS), (before, [f'R{i}' for i in range(7)]):
         analysis._load_session(session)
+        wait(lambda: analysis.reader is None)
+        analysis.plot.canvas.draw()
         laps = analysis.lap_list
         assert names(laps.count(), lambda i: laps.item(i).text()) == expected
         named, time = analysis.figures[0]
@@ -278,8 +285,9 @@ def test_app_shows_the_sims_lap_numbers(app, tmp_path, monkeypatch):
         analysis._on_export_theoretical()
         assert export.read_text(encoding='utf-8').splitlines()[1].split(',')[2] == expected[5]
         analysis.progress_canvas.draw()
-        assert analysis.progress_fig.axes[0].texts[0].get_text().startswith(f'{expected[5]}  1:29')
-        axis = analysis.progress_fig.axes[0].xaxis
+        progress, = analysis.progress_canvas.figure.axes
+        assert progress.texts[0].get_text().startswith(f'{expected[5]}  1:29')
+        axis = progress.xaxis
         shown = dict(zip(axis.get_ticklocs(), (text.get_text() for text in axis.get_ticklabels())))
         assert [shown[i].removesuffix('.0') for i in (2, 5)] == [expected[2][1:], expected[5][1:]]
 

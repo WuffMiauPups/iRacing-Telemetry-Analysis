@@ -1,5 +1,5 @@
 """The report above the charts: the corners that cost the most time to click on, and a sentence each on the rest."""
-from PySide6.QtCore import QRect, Qt, QTimer, Signal
+from PySide6.QtCore import QRect, Qt, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (QAbstractButton, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QToolButton,
                                QVBoxLayout, QWidget)
@@ -111,8 +111,6 @@ class ReportPanel(QWidget):
             rest.addWidget(text(title, "kicker"), i, 0, Qt.AlignTop)
             rest.addWidget(words, i, 1)
         body.addLayout(rest)
-        self.timer = QTimer(self, singleShot=True, interval=0)
-        self.timer.timeout.connect(self.step)
         self.set_folded(False)
         self.clear()
 
@@ -125,20 +123,14 @@ class ReportPanel(QWidget):
 
     def clear(self, reason=""):
         """Nothing to tell, for this reason. Without one the panel is gone."""
-        self.timer.stop()
-        self.waiting, self.measured = [], {}
         self.note.setText(reason)
         self.body.hide()
         self.fold.hide()
         self.setVisible(bool(reason))
 
-    def start(self, laps, times, names, zones):
-        """Work out the report on {lap: ticks}. zones are the middles of the braking zones the chart numbers."""
-        self.clear(TOO_FEW)
-        if len(laps) < race_report.MIN_LAPS:
-            return
-        self.waiting, self.times, self.names, self.zones = list(laps.items()), times, names, zones
-        self.note.setText(MEANING.format(len(laps)))
+    def wait(self):
+        """Keep the room for the report on a drive that is being read, or the charts below would jump when it comes."""
+        self.note.setText(MEANING.format("…"))
         for card in self.cards:
             card.tell()
             card.setEnabled(False)
@@ -147,28 +139,20 @@ class ReportPanel(QWidget):
         self.steady.setText("")
         self.body.setVisible(not self.folded)
         self.fold.show()
-        self.timer.start()
+        self.show()
 
-    def step(self):
-        """One lap at a time: in between the window and the reader of the live data get their turn."""
-        if self.waiting:
-            lap, ticks = self.waiting.pop(0)
-            self.measured[lap] = race_report.measure(ticks, self.times.get(lap))
-            self.timer.start()
-        else:
-            self.tell(race_report.report(self.measured))
-
-    def tell(self, result):
+    def tell(self, result, names, zones):
+        """Show a race_report.Report after wait(). names are those of the laps, zones the middles of the braking zones
+        the chart numbers."""
         if result is None or not result.corners:
             return self.clear(NO_CORNERS if result else TOO_FEW)
-        self.measured = {}
         self.note.setText(MEANING.format(result.laps))
         corners = race_report.costly(result)
         for card, corner in zip(self.cards, corners):
-            card.tell(corner, race_report.corner_name(corner, self.zones), dec(corner.loss, ".2f") + " s",
-                      race_report.corner_words(corner, self.names[corner.lap]))
+            card.tell(corner, race_report.corner_name(corner, zones), dec(corner.loss, ".2f") + " s",
+                      race_report.corner_words(corner, names[corner.lap]))
             card.setEnabled(True)
         for card in self.cards[len(corners):]:
             card.hide()
         self.straights.setText(race_report.straight_words(result))
-        self.steady.setText(race_report.steady_words(result, self.zones))
+        self.steady.setText(race_report.steady_words(result, zones))

@@ -11,7 +11,6 @@ from statistics import median
 import numpy as np
 
 from telemetry.mini_sectors import lap_time_curve
-from telemetry.theme import clock
 from telemetry.variance_analysis import BRAKE_ZONE_THRESHOLD_PCT, FULL_THROTTLE_PCT, THROTTLE_RELEASE_PCT
 
 MIN_LAPS = 3    # with fewer there is no usual lap
@@ -238,6 +237,7 @@ def corner_words(corner, name):
 
 def steady_words(result, zones):
     """One sentence on how alike the laps were."""
+    from telemetry.theme import clock  # needs matplotlib, see telemetry.drive
     line = (f"Die Hälfte deiner Runden lag höchstens {comma(result.spread, '.2f')} s neben der typischen "
             f"{clock(result.typical)}")
     braked = [corner for corner in result.corners if corner.spread is not None]
