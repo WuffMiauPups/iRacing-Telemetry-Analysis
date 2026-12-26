@@ -42,6 +42,12 @@ Stop now, next lap or the one after? For each choice the page shows the places
 you may come out in, who will be ahead of you and behind you, and how much fuel
 is left at the line. Below are the cars you may meet at the pit exit.
 
+If the race needs a stop, a race engineer talks to you, in German: which car
+holds you up and that you should stop after it, who has just gone into the pits,
+the last lap your fuel lasts for, and whether you come out into a gap. He counts
+in that the others have to stop as well, and promises a gap only with every car
+in sight. A record shows afterwards what he said and what became of it.
+
 So far it knows one combination: Monza with the Ferrari 296 GT3.
 
 ## After the race

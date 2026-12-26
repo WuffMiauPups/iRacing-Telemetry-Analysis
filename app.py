@@ -47,7 +47,7 @@ class MainWindow(QMainWindow):
         self.analyze_tab = AnalyzeTab(RACE_LOGS_DIR)
         self.compare_tab = CompareTab(RACE_LOGS_DIR)
         self.garage_tab = GarageTab(RACE_LOGS_DIR)
-        self.strategy_tab = StrategyTab(offline=offline)
+        self.strategy_tab = StrategyTab(offline=offline, logs=RACE_LOGS_DIR)
         self.splits_tab = SplitsTab()
         if not offline:
             self.tabs.addTab(self.live_tab, "Live")

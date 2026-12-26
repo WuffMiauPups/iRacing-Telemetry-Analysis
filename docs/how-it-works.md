@@ -59,6 +59,7 @@ number or work on the code.
 - **Detailed CSV** (`telemetry_detailed.csv`): 61 channels at 60 Hz for the Analyse and Vergleich pages: speed, throttle, brake, gear, RPM, steering angle + torque, position, class position, current / last / best lap times, gaps ahead / behind, incidents, fuel level & usage, lateral / longitudinal acceleration, yaw / pitch / roll, velocity XYZ, oil temp & pressure, water temp, voltage, session flags, pit status, delta-to-best-lap.
 - **Lap summary CSV** (`lap_summary.csv`): per-lap aggregated stats under the sim's own lap number: lap time, place and places gained, fuel used, avg / max speed, gear shifts. `LapsDone` counts the laps that are really driven: in a race those up to the finish, else from line to line.
 - **session_meta.json.** Track key, car name, session type, start time, official sector boundaries, car setup and the car / weekend data of the session header. No driver names or IDs. Written once at session start so post-session tools can reload the track layout without an iRacing connection.
+- **Race engineer** (`engineer_calls.jsonl`): in a race the Strategie page covers, every call and every silent forecast, and what became of it.
 - **Continuous lap numbering** (`Lap` of the detailed CSV): handles iRacing's lap-counter resets in Practice mode; `SimLap` beside it is the sim's own number.
 
 ## How the numbers are worked out
@@ -207,6 +208,7 @@ gui/
   live_tab.py              Live tab: map + timing + sectors + car status
   standby.py               Start page: the last drives, while iRacing is not running
   strategy_tab.py          Strategie tab: pit window, gaps and fuel during a race
+  voice.py                 The race engineer: his voice, the last call and the record
   analyze_tab.py           Analyse tab: session list + 4 plot sub-tabs + CSV export
   compare_tab.py           Vergleich tab: two-session overlay + sector delta table
   splits_tab.py            Splitzeiten tab: lap times of five driver levels and your own
@@ -249,7 +251,7 @@ telemetry/
   tires.py                 Tire data wrapper (where iRacing exposes it)
 
 engineer/
-  strategy/                Fuel forecast, stops, traffic, what the Strategie page shows
+  strategy/                Fuel forecast, stops, traffic, what the Strategie page shows and the engineer says
   replay/                  Runs recorded races through the strategy
   data/, aero/             Tables from recordings, aero map
 

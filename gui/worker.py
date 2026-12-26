@@ -460,8 +460,11 @@ class TelemetryWorker(QObject):
                 self._display = None
             if not race or track != 'monza full' or car != 'Ferrari 296 GT3':
                 return
+            from engineer.strategy.calls import LOG
             from engineer.strategy.driver import Driver, LiveDriver
             self._display = LiveDriver(Driver(track,car,numbers,config.SAMPLE_HZ,_tank(info)),number)
+            if self._session_dir:
+                self._display.log = os.path.join(self._session_dir, LOG)
             self.recorder.listeners.append(self._display.take)
         except Exception as exc:
             print(f'[worker] Strategy display unavailable: {exc}')
