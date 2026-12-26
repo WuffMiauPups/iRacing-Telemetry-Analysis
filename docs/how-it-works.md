@@ -50,6 +50,7 @@ number or work on the code.
 - **Five levels** by iRating before the race: Anfänger (below 1300), Average, Fortgeschritten (from 2400), Elite (from 3600) and Alien (from 5200), for every class, track and layout found in your downloaded race results.
 - **Qualifying, best race lap and race pace** for the typical driver of a level (median) and for the top five of a split. Race pace is the median of a driver's clean laps.
 - **Your own times beside them**, for every combination you have driven: your best lap, your usual qualifying lap and your usual race pace, the level they reach and the gap to the next one. They come from iRacing's own recordings (`.ibt`) and are worked out the same way: one time per session, then the median. Laps with an incident do not count.
+- **How you got there**, once you have driven a combination on three days: a point per day, the typical times of the five levels as quiet lines behind them, and a sentence on what has changed since the first day. A day takes three dry laps, a qualifying session just one. On days without qualifying or a race your training counts, drawn as a hollow point. Every season has a field of its own, and the temperature of the track stands below each day, because a hot track makes everyone slower.
 - **Seasons stay apart**, because the same track is often more than a second slower in the heat. Wet races are left out, also those where the results mention no rain.
 - **Data.** `eventresults/eventresult-<id>.json` and `eventresults/laps/lapchart-<id>.json` as iRacing's data API returns them. New files are read while the tab is open. The folder stays on your machine, it holds other drivers' names.
 
@@ -226,7 +227,7 @@ gui/
 telemetry/
   theme.py                 Every colour by its meaning, and the style of all charts
   names.py                 Readable names for the sim's keys of cars and tracks
-  own_times.py             Your best lap, usual qualifying and race pace per car and track
+  own_times.py             Your best lap, usual qualifying and race pace per car and track, also day by day
   connection.py            Shared-memory interface, non-blocking check_connection
   tick_source.py           Gap-free 60 Hz reader for the shared memory
   recorder.py              Feeds each tick to CSV, archive and track mapper
