@@ -1,4 +1,5 @@
 """The driver's own times and the readable names, worked out by hand from made-up iRacing files."""
+import json
 import os
 import struct
 import time
@@ -40,7 +41,7 @@ def lap(seconds, incident=False, scored=True):
     return seconds, incident, scored
 
 
-def recording(folder, date, kind, laps, event, car=163, track=525, wet=0, first=2):
+def recording(folder, date, kind, laps, event, car=163, track=525, wet=0, first=2, warm=30):
     """A file laid out as iRacing does, all channels as doubles. The sim's own time of a lap comes a
     second after the line and is two thousandths longer than the clock says. `first` is the number
     of the first lap."""
@@ -50,11 +51,13 @@ def recording(folder, date, kind, laps, event, car=163, track=525, wet=0, first=
         for i in range(30 if before_line else 300 if last else round(seconds * HZ)):
             place = .985 + i * .0005 if before_line else (i + .5) / round(seconds * HZ)
             shown = official if before_line or i >= HZ else before
-            rows.append((len(rows) / HZ, place, first - 1 + number, shown, incidents, 50., 0., 1., 0., 0., 0., wet, wet))
+            rows.append((len(rows) / HZ, place, first - 1 + number, shown, incidents, 50., 0., 1., 0., 0., 0., wet, wet,
+                         warm))
             incidents += incident and i == 100
         before, official = official, seconds + .002 if scored else -1
     names = ('SessionTime', 'LapDistPct', 'Lap', 'LapLastLapTime', 'PlayerCarMyIncidentCount', 'Speed', 'Brake',
-             'Throttle', 'SteeringWheelAngle', 'OnPitRoad', 'SessionNum', 'TrackWetness', 'WeatherDeclaredWet')
+             'Throttle', 'SteeringWheelAngle', 'OnPitRoad', 'SessionNum', 'TrackWetness', 'WeatherDeclaredWet',
+             'TrackTempCrew')
     body = np.array(rows, '<f8').tobytes()
     info = INFO.format(kind=kind, event=event, car=car, track=track).encode()
     text = 144 + 144 * len(names)
@@ -114,6 +117,41 @@ def test_best_lap_usual_qualifying_and_usual_race_pace(tmp_path, catalogue):
     assert own_times.times([]) is None
 
 
+def test_a_time_for_every_day(tmp_path, catalogue):
+    drive = lambda *a, **k: recording(tmp_path, *a, **k)
+    drive('2026-12-01 10-00-00', 'Practice', [lap(21.0), lap(20.8), lap(21.4)], event=1, warm=40)
+    # Two short races count together, the training of that day only for the qualifying it did not have.
+    drive('2026-12-02 10-00-00', 'Practice', [lap(19.0)] * 3, event=2)
+    drive('2026-12-02 11-00-00', 'Race', [lap(20.6), lap(20.2)], event=3, warm=20)
+    drive('2026-12-02 12-00-00', 'Race', [lap(20.5)], event=4, warm=26)
+    # One lap is a whole qualifying, but two are not much of a race.
+    drive('2026-12-03 10-00-00', 'Lone Qualify', [lap(20.0)], event=5)
+    drive('2026-12-03 11-00-00', 'Race', [lap(20.1)] * 2, event=6)
+    drive('2026-12-04 10-00-00', 'Race', [lap(22.0)] * 4, event=7, wet=3)
+    own, = own_times.sessions(catalogue()).values()
+
+    def days(kind):
+        return [(d['date'][8:], d['kind'], d['n'], round(d['zeit'], 3), d['warm']) for d in own_times.days(own, kind)]
+    assert days('quali') == [('01', 'other', 3, 20.802, 40), ('02', 'other', 3, 19.002, 30), ('03', 'quali', 1, 20.002, 30)]
+    assert days('beste') == [('01', 'other', 3, 20.802, 40), ('02', 'race', 3, 20.202, 22)]
+    assert days('pace') == [('01', 'other', 3, 21.002, 40), ('02', 'race', 3, 20.502, 22)]
+
+
+def test_a_catalogue_from_before_the_heat_was_kept(tmp_path, catalogue, monkeypatch):
+    recording(tmp_path, '2026-12-22 10-00-00', 'Race', [lap(20)] * 3, event=1, warm=35)
+    db = catalogue()
+    with db:
+        db.execute('DELETE FROM own_heat')
+    (old,), = own_times.sessions(db).values()
+    assert old['warm'] == [] and [d['warm'] for d in own_times.days([old], 'pace')] == [None]
+    (new,), = own_times.sessions(catalogue()).values()
+    assert new['warm'] == [35, 35, 35] and new['laps'] == old['laps']
+    # The app from before has to get along with it as well. It takes four values per lap.
+    assert [len(values) for laps, in db.execute('SELECT laps FROM own_laps') for values in json.loads(laps)] == [4, 4, 4]
+    monkeypatch.setattr(own_times, 'read_ibt', lambda path: 1 / 0)
+    catalogue()  # once is enough
+
+
 def test_each_car_and_layout_for_itself(tmp_path, catalogue):
     for number, (car, track) in enumerate([(163, 525), (99, 525), (163, 14)], 1):
         recording(tmp_path, f'2026-12-2{number} 10-00-00', 'Race', [lap(20 + number)], event=1, car=car, track=track)
@@ -130,6 +168,7 @@ def test_a_recording_is_read_once_and_forgotten_with_its_file(tmp_path, catalogu
     assert len(own_times.sessions(catalogue())) == 1
     path.unlink()
     assert own_times.sessions(catalogue()) == {} and own_times.tracks(db) == {}
+    assert db.execute('SELECT * FROM own_heat').fetchall() == []
 
 
 def test_names_come_from_the_recordings(tmp_path, catalogue):
