@@ -51,6 +51,8 @@ Y_MARGIN = 0.08           # headroom above/below the visible data
 ZONE_LEAD = 1.5           # % of lap shown before a braking point
 ZONE_TAIL = 1.0           # % of lap shown after the corner exit
 
+HINT_WIDTH = 880          # px; on a narrower page the hint would run over many lines at the charts' expense
+
 FULL_LAP_LABEL = 'Ganze Runde'
 ZOOM_HINT = ('Mausrad zoomt, Ziehen wählt einen Bereich, Rechtsziehen verschiebt, '
              'Doppelklick zeigt die ganze Runde')
@@ -90,12 +92,13 @@ class LapPlotWidget(QWidget):
         self.reset_btn = QPushButton(FULL_LAP_LABEL)
         self.reset_btn.clicked.connect(self.reset_zoom)
         bar.addWidget(self.reset_btn)
-        hint = text(ZOOM_HINT, 'muted')
+        self.hint = text(ZOOM_HINT, 'muted')
         self.zone_combo.setToolTip(ZOOM_HINT)
-        hint.setWordWrap(True)
-        hint.setMinimumWidth(60)
+        self.hint.setWordWrap(True)
+        self.hint.setMinimumWidth(60)
         bar.addSpacing(6)
-        bar.addWidget(hint, 1)
+        bar.addWidget(self.hint, 1)
+        bar.addStretch()
         bar.addWidget(self.toolbar)
         layout.addLayout(bar)
         layout.addWidget(self.canvas, 1)
@@ -124,6 +127,10 @@ class LapPlotWidget(QWidget):
         self.canvas.mpl_connect('button_press_event', self._on_press)
         self.canvas.mpl_connect('motion_notify_event', self._on_motion)
         self.canvas.mpl_connect('button_release_event', self._on_release)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.hint.setVisible(self.width() >= HINT_WIDTH)
 
     # ------------------------------------------------------------------
     def load_session(self, session_dir):
@@ -229,6 +236,18 @@ class LapPlotWidget(QWidget):
     def zone_count(self):
         return len(self._zones)
 
+    def zone_middles(self):
+        """The middle of each braking zone as a share of the lap, in the order of their numbers."""
+        return [(start + x1 - ZONE_TAIL) / 200 for _, x1, start in self._zones]
+
+    def show_corner(self, start, end, name):
+        """Zoom to a stretch given as shares of the lap. The list then shows the braking zone
+        in it, or this name if there is not exactly one."""
+        inside = [i for i, middle in enumerate(self.zone_middles(), 1) if start <= middle <= end]
+        self.zone_combo.setPlaceholderText(name)
+        self._select_combo(inside[0] if len(inside) == 1 else -1)
+        self.set_x_range(start * 100 - ZONE_LEAD, end * 100)
+
     def zoom_to_zone(self, index):
         """Zoom to braking zone `index` (0-based) of the reference lap."""
         if not 0 <= index < len(self._zones):
@@ -252,6 +271,9 @@ class LapPlotWidget(QWidget):
             return
         centre = (x0 + x1) / 2.0
         centres = [(z0 + z1) / 2.0 for z0, z1, _ in self._zones]
+        chosen = self.zone_combo.currentIndex() - 1
+        if chosen >= 0 and x0 <= self._zones[chosen][2] <= x1:
+            centre = centres[chosen]
         if direction > 0:
             later = [i for i, c in enumerate(centres) if c > centre + 1e-6]
             self.zoom_to_zone(later[0] if later else 0)
@@ -273,6 +295,7 @@ class LapPlotWidget(QWidget):
         self.zone_combo.addItem(FULL_LAP_LABEL)
         for i, (_, _, start) in enumerate(self._zones):
             self.zone_combo.addItem(f"Bremszone {i + 1}, bei {dec(start, '.1f')} %")
+        self.zone_combo.setCurrentIndex(0)
         self.zone_combo.blockSignals(False)
         has_zones = bool(self._zones)
         self.prev_btn.setEnabled(has_zones)

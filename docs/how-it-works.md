@@ -29,6 +29,7 @@ number or work on the code.
 ### Analyse
 
 - **Session list.** Every iRacing recording (`.ibt`) with a search and filters for setup, session and result, or your own recordings from `race_logs/` grouped by track.
+- **Report.** Above the charts, in plain sentences: the three corners that cost the most time, with the seconds per lap and what was different in your fastest pass (braking point, minimum speed, back on full throttle), what the straights cost, and how alike your laps were. A click on a corner zooms the lap overlay to it. The arrow on the right folds the report away. It takes three laps at speed, see [below](#the-report).
 - **Lap overlay.** Interactive matplotlib plot of Speed / Gas / Brake / Gear / Steering / Delta-to-Best across track position. Click a lap's legend entry to toggle it. Delta-to-Best is the real time delta in seconds, read from the sim's lap clock. Laps without a valid lap time (outlap, aborted lap) start unticked.
 - **Corner zoom.** The mouse wheel zooms, dragging selects a range, and the *Zoom* list jumps straight to any braking zone of the best lap (◀ / ▶ step through them). Every graph's y-axis re-fits to the visible section, so a single corner fills the plot. Right-drag pans, double-click shows the whole lap again.
 - **Mini-sector heatmap.** 21 sectors × N laps, coloured by delta to sector-best. 3 main-sector dividers drawn. Title shows theoretical best time.
@@ -102,6 +103,33 @@ these integrity checks fail:
 
 Theoretical best = sum of the fastest time recorded in each of the 21
 sectors across all accepted laps.
+
+### The report
+
+`telemetry/race_report.py` works on the laps that passed the filters below and
+are not more than 7 % slower than the fastest of them. Each lap becomes a row of
+metres: the length of the track is speed added up over time, the clock is the
+sim's own lap clock.
+
+- **A corner** is where at least half of the laps are off full throttle, braking
+  or not. Full throttle starts at 95 % and ends below 90 %. Lifts and full
+  throttle of less than half a second do not count. It is timed from where a
+  quarter of the laps have lifted to 100 m behind the place where three quarters
+  are back on full throttle, or to the next corner: a pass that spoils the exit
+  pays for it there.
+- **Its cost** is the median time of all laps minus the fastest pass. With the
+  mean, one lap in traffic or with a mistake would move it.
+- **What was different** compares the fastest pass with the median of the others.
+  Less than 5 m or 1 km/h is the same. Where most laps brake twice, the harder
+  braking counts. If nothing of this speaks for the fastest pass, the sentence
+  says whether it won the time on the way in or on the way out.
+- **Straights** are added up and told apart. The fastest lap there often just had
+  a slipstream.
+- **Consistency** is the median distance from the median lap, and of the braking
+  points from the median one in the corner where they vary the most.
+
+Corners have the numbers of the braking zones in the chart, those of the best
+lap. One without a braking zone is called by its place on the lap.
 
 ### Lap filtering
 
@@ -208,7 +236,8 @@ gui/
   live_tab.py              Live tab: map + timing + sectors + car status
   standby.py               Start page: the last drives, while iRacing is not running
   strategy_tab.py          Strategie tab: pit window, gaps and fuel during a race
-  analyze_tab.py           Analyse tab: session list + 4 plot sub-tabs + CSV export
+  analyze_tab.py           Analyse tab: session list + report + 4 plot sub-tabs + CSV export
+  report_panel.py          The report above the charts of the Analyse tab
   compare_tab.py           Vergleich tab: two-session overlay + sector delta table
   splits_tab.py            Splitzeiten tab: lap times of five driver levels and your own
   garage_tab.py            Aufzeichnungen tab: every recording and setup, searchable
@@ -239,6 +268,7 @@ telemetry/
   lap_data.py              Pure data helpers shared by GUI + PNG paths, lap times from ticks
   mini_sectors.py          21-sector interpolation + theoretical-best math
   variance_analysis.py     Brake / throttle / steering event clustering
+  race_report.py           The corners that cost the most time, and why, in sentences
   session_meta.py          session_meta.json read/write
   session_history.py       Cross-session PB scanner
   session_compare.py       Pure data layer for the Vergleich tab

@@ -24,6 +24,7 @@ from telemetry.garage import detail
 from telemetry.names import MODES, short
 from gui.session_view import configure_tree, search_box, timestamp
 from gui.lap_plot_widget import LapPlotWidget
+from gui.report_panel import ReportPanel
 from gui.log_browser_model import LogBrowserModel, parse_folder_name
 from telemetry.lap_data import (
     drop_fragments,
@@ -138,7 +139,7 @@ class AnalyzeTab(QWidget):
         library.addWidget(mid_wrap)
         library.setSizes([440,320])
 
-        # Right: what was driven and how fast, below it the charts.
+        # Right: what was driven and how fast, where the time lies, and below it the charts.
         right = QWidget()
         work = QVBoxLayout(right)
         work.setContentsMargins(0, 0, 0, 0)
@@ -166,6 +167,9 @@ class AnalyzeTab(QWidget):
         self.export_btn.clicked.connect(self._on_export_theoretical)
         facts.addWidget(self.export_btn, 0, Qt.AlignTop)
         work.addLayout(facts)
+        self.report = ReportPanel()
+        self.report.chosen.connect(self.show_corner)
+        work.addWidget(self.report)
 
         self.right_tabs = QTabWidget()
         work.addWidget(self.right_tabs, 1)
@@ -197,6 +201,11 @@ class AnalyzeTab(QWidget):
         layout.addWidget(Toolbar(canvas, card), 0, Qt.AlignRight)
         layout.addWidget(canvas, 1)
         return figure, canvas
+
+    @Slot(float, float, str)
+    def show_corner(self, start, end, name):
+        self.right_tabs.setCurrentIndex(0)
+        self.plot.show_corner(start, end, name)
 
     def _show_figures(self, best=None, total=None, possible=None):
         """The best lap by its name, its time, and what the best sectors add up to."""
@@ -231,6 +240,7 @@ class AnalyzeTab(QWidget):
     def reset_view(self):
         self._current_session_dir = None
         self._laps_sectors = self._tb_total = None
+        self.report.clear()
         self._show_figures()
         self._populate_lap_list(None)
         self.plot.clear_laps("Wähle links eine Aufzeichnung.")
@@ -299,6 +309,7 @@ class AnalyzeTab(QWidget):
         self._donors = None
         self._best_lap = None
         self._best_lap_total = None
+        self.report.clear()
         self._show_figures()
         self._clear_charts()
         folder = parse_folder_name(os.path.basename(os.path.normpath(session_dir))) or {}
@@ -389,6 +400,7 @@ class AnalyzeTab(QWidget):
         # Lap-time progression chart
         self._render_progress(lap_times, kept, skip_reasons, best_lap,
                                tb_total, best_lap_total)
+        self.report.start(kept, lap_times, self.plot.labels, self.plot.zone_middles())
 
     def _render_progress(self, lap_times, kept_laps, skip_reasons, best_lap,
                            tb_total, best_lap_total):
