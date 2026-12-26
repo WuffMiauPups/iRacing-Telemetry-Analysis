@@ -58,9 +58,13 @@ So far it knows one combination: Monza with the Ferrari 296 GT3.
 
 ![All laps of a race on top of each other](docs/screenshots/analyze-tab.png)
 
-All laps of a drive on top of each other: speed, throttle, brake, gear,
-steering, and the time gained or lost against your best lap. Turn the mouse
-wheel or pick a braking zone, and a single corner fills the chart.
+After every drive the app says where the time is: the three corners that cost you
+the most per lap, and what you did differently there when you were fastest, for
+example braking 10 m later. One click shows the corner in the chart.
+
+There all laps lie on top of each other: speed, throttle, brake, gear, steering,
+and the time gained or lost against your best lap. Turn the mouse wheel or pick a
+braking zone, and a single corner fills the chart.
 
 <table>
   <tr>

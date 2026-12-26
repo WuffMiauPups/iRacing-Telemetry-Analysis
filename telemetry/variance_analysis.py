@@ -11,8 +11,6 @@ Note: per _load_and_group_laps, Throttle and Brake are already scaled to 0–100
 import os
 import numpy as np
 
-from telemetry import theme
-
 
 BRAKE_THRESHOLD_PCT = 3.0        # Brake > 3% = "applied" (catches trail/rotation brushes)
 THROTTLE_RELEASE_PCT = 90.0      # Throttle < 90% = "released"
@@ -178,36 +176,24 @@ def cluster_events_across_laps(events_per_lap, epsilon=CLUSTER_EPSILON):
     return result
 
 
-def build_variance_figure(brake_clusters, throttle_clusters,
-                            steering_clusters=None, figure=None):
-    """Render brake / throttle / steering variance charts onto a Figure
-    (OO API, any backend).
+def variance_chart(figure, brake_clusters, throttle_clusters, steering_clusters):
+    """Build the brake / throttle / steering variance charts on a matplotlib
+    Figure. At least one of the lists has to hold a cluster.
 
-    If `figure` is provided, draws into it (Qt embedding); otherwise makes
-    a new one (PNG export). Returns None if all cluster lists are empty.
-
-    `steering_clusters` is optional for backward compat — older callers
-    that pre-date the corner-detection feature still work.
+    A generator: between two of its parts the window can do something else.
     """
-    from matplotlib.figure import Figure
     from matplotlib.ticker import MaxNLocator
 
-    steering_clusters = steering_clusters or []
-    if not brake_clusters and not throttle_clusters and not steering_clusters:
-        return None
+    from telemetry import theme  # needs matplotlib, see telemetry.drive
 
-    if figure is None:
-        figure = Figure(figsize=(18, 12))
-    else:
-        figure.clear()
-    theme.figure(figure)
+    theme.empty(figure)
     panels = [(brake_clusters, theme.LOSS, 'Bremspunkte'), (throttle_clusters, theme.GAIN, 'Lupfer: Gas unter 90 %'),
               (steering_clusters, theme.OTHER, 'Einlenkpunkte')]
     number = lambda value, digits: f'{value:.{digits}f}'.replace('.', ',')
     reach = max(max(c['max'] - c['mean'], c['mean'] - c['min']) for clusters, _, _ in panels for c in clusters)
-    axes = figure.subplots(len(panels), 1, sharey=True)
-    for ax, (clusters, color, title) in zip(axes, panels):
-        theme.axes(ax, grid='y')
+    ax = None
+    for row, (clusters, color, title) in enumerate(panels, 1):
+        ax = theme.axes(figure.add_subplot(len(panels), 1, row, sharey=ax), grid='y')
         theme.title(ax, title)
         ax.set_ylim(-reach * 115, reach * 135)
         ax.yaxis.set_major_locator(MaxNLocator(5))
@@ -216,32 +202,36 @@ def build_variance_figure(brake_clusters, throttle_clusters,
             ax.set_xticks([])
             ax.text(0.5, 0.5, 'In keiner Kurve oft genug an derselben Stelle', color=theme.MUTED, ha='center',
                     va='center', transform=ax.transAxes, fontsize=10)
+            yield
             continue
         for x, c in enumerate(clusters):
+            yield
             low, high, spread = ((v * 100) for v in (c['min'] - c['mean'], c['max'] - c['mean'], c['std']))
             ax.plot([x, x], [low, high], color=color, alpha=.55, linewidth=1.6, solid_capstyle='round')
             ax.plot([x, x], [-spread, spread], color=color, linewidth=9, solid_capstyle='butt')
             ax.plot([x - .1, x + .1], [0, 0], color=theme.INK, linewidth=1.4)
             ax.text(x, high + reach * 7, '±' + number(spread, 2), color=theme.TEXT, ha='center', va='bottom',
-                    fontsize=8.5)
+                    fontsize=8.5, in_layout=False)  # there is room for it, the layout need not look
+        yield
         ax.set_xlim(-.6, len(clusters) - .4)
         most = max(c['n_laps'] for c in clusters)
         ax.set_xticks(range(len(clusters)), [f"{number(c['mean'] * 100, 1)} %" + (
             f"\n{c['n_laps']} Rd." if c['n_laps'] < most else '') for c in clusters])
-    figure.text(.012, .985, 'Streuung von Runde zu Runde in % der Strecke. Balken: üblich. '
-                'Linie: frühester bis spätester Punkt.', color=theme.MUTED, fontsize=9.5, va='top')
-    figure.tight_layout(rect=(0, 0, 1, .96), h_pad=1.8)
-    return figure
+        yield
+    figure.suptitle('Streuung von Runde zu Runde in % der Strecke. Balken: üblich. '
+                    'Linie: frühester bis spätester Punkt.', x=.012, y=.985, ha='left', va='top',
+                    color=theme.MUTED, fontsize=9.5)
+    figure.set_layout_engine('tight', h_pad=1.8)
 
 
-def render_variance_plot(session_dir, brake_clusters, throttle_clusters,
-                          steering_clusters=None):
-    """Write brake_throttle_variance.png to disk. Thin wrapper over
-    build_variance_figure."""
-    fig = build_variance_figure(brake_clusters, throttle_clusters,
-                                  steering_clusters=steering_clusters)
-    if fig is None:
+def render_variance_plot(session_dir, brake_clusters, throttle_clusters, steering_clusters):
+    """Write brake_throttle_variance.png to disk."""
+    from matplotlib.figure import Figure
+    if not (brake_clusters or throttle_clusters or steering_clusters):
         return None
+    fig = Figure(figsize=(18, 12))
+    for _ in variance_chart(fig, brake_clusters, throttle_clusters, steering_clusters):
+        pass
     out_path = os.path.join(session_dir, 'brake_throttle_variance.png')
     fig.savefig(out_path, dpi=150, facecolor=fig.get_facecolor(),
                  edgecolor='none', bbox_inches='tight')

@@ -44,11 +44,7 @@ class CompareSession:
 
 
 def _resolve_session_type(session_dir):
-    """session_meta.json first; fall back to parsing the folder name.
-
-    Duplicated from `gui/analyze_tab.py` on purpose — we don't want the pure
-    `telemetry/` layer importing from `gui/`.
-    """
+    """session_meta.json first; fall back to parsing the folder name."""
     meta = load_session_meta(session_dir) or {}
     st = meta.get('session_type')
     if st:

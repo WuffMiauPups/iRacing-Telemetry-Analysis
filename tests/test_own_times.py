@@ -41,17 +41,18 @@ def lap(seconds, incident=False, scored=True):
     return seconds, incident, scored
 
 
-def recording(folder, date, kind, laps, event, car=163, track=525, wet=0, first=2, warm=30):
+def recording(folder, date, kind, laps, event, car=163, track=525, wet=0, first=2, warm=30,
+              drive=lambda place: (50., 0., 1.)):
     """A file laid out as iRacing does, all channels as doubles. The sim's own time of a lap comes a
     second after the line and is two thousandths longer than the clock says. `first` is the number
-    of the first lap."""
+    of the first lap, `drive` gives speed, brake and throttle at a place of the lap."""
     rows, official, incidents = [], 0.0, 0
     for number, (seconds, incident, scored) in enumerate([lap(.5), *laps, lap(20)]):
         before_line, last = number == 0, number == len(laps) + 1
         for i in range(30 if before_line else 300 if last else round(seconds * HZ)):
             place = .985 + i * .0005 if before_line else (i + .5) / round(seconds * HZ)
             shown = official if before_line or i >= HZ else before
-            rows.append((len(rows) / HZ, place, first - 1 + number, shown, incidents, 50., 0., 1., 0., 0., 0., wet, wet,
+            rows.append((len(rows) / HZ, place, first - 1 + number, shown, incidents, *drive(place), 0., 0., 0., wet, wet,
                          warm))
             incidents += incident and i == 100
         before, official = official, seconds + .002 if scored else -1

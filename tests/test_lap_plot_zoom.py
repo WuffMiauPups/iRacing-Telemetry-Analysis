@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -21,6 +22,7 @@ try:
     from gui.lap_plot_widget import (
         LapPlotWidget, MIN_ZOOM_WIDTH, X_FULL, ZONE_LEAD, ZONE_TAIL,
     )
+    from telemetry import drive
     HAVE_QT = True
 except ImportError:  # pragma: no cover - depends on the environment
     HAVE_QT = False
@@ -82,6 +84,7 @@ class TestLapPlotZoom(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
         cls.tmp = tempfile.TemporaryDirectory()
         _write_session(cls.tmp.name, [90.0, 88.0, 92.0])
+        cls.drive = drive.own(cls.tmp.name)
 
     @classmethod
     def tearDownClass(cls):
@@ -90,18 +93,19 @@ class TestLapPlotZoom(unittest.TestCase):
     def setUp(self):
         self.widget = LapPlotWidget()
         self.widget.resize(1200, 800)
-        self.info = self.widget.load_session(self.tmp.name)
+        self.widget.show_drive(self.drive)
 
     def tearDown(self):
         self.widget.deleteLater()
 
     def _ylim(self, channel):
+        self.widget.canvas.draw()
         lo, hi = self.widget._axes[channel].get_ylim()
         return min(lo, hi), max(lo, hi)
 
     def test_best_lap_uses_corrected_lap_times(self):
-        self.assertEqual(self.info['best_lap'], 1)
-        self.assertEqual(self.info['lap_times'], {0: 90.0, 1: 88.0, 2: 92.0})
+        self.assertEqual(self.drive.best, 1)
+        self.assertEqual(self.drive.times, {0: 90.0, 1: 88.0, 2: 92.0})
 
     def test_starts_on_the_whole_lap(self):
         self.assertEqual(self.widget.x_range(), X_FULL)
@@ -134,6 +138,7 @@ class TestLapPlotZoom(unittest.TestCase):
         self.assertLess(hi_without, hi_all)
 
     def test_delta_is_in_real_seconds(self):
+        self.widget.canvas.draw()
         ax = self.widget._axes['_delta']
         by_label = {line.get_label(): data for line, _, data
                     in self.widget._plot_data[ax]}
@@ -159,6 +164,26 @@ class TestLapPlotZoom(unittest.TestCase):
         x0, x1 = self.widget.x_range()
         self.assertAlmostEqual(x1 - x0, 10.0)
         self.assertAlmostEqual((25.0 - x0) / (x1 - x0), 0.25)
+
+    def test_the_wheel_turns_faster_than_pictures_come(self):
+        self.widget.canvas.draw()
+        ax = self.widget._first_ax
+        event = SimpleNamespace(inaxes=ax, x=ax.bbox.x0 + ax.bbox.width / 4, button='up')
+        for _ in range(3):
+            self.widget._on_scroll(event)
+        x0, x1 = self.widget.x_range()
+        self.assertAlmostEqual(x1 - x0, 100 * .8 ** 3)
+        self.assertAlmostEqual((25.0 - x0) / (x1 - x0), 0.25)
+        self.widget.canvas.draw()
+        self.assertEqual(ax.get_xlim(), (x0, x1))
+
+    def test_what_is_asked_for_before_the_charts_are_there(self):
+        self.widget.set_lap_visible(1, False)   # the fastest lap
+        self.widget.set_x_range(40.0, 50.0)
+        lo, hi = self._ylim('Speed_kmh')
+        self.assertEqual(self.widget._first_ax.get_xlim(), (40.0, 50.0))
+        self.assertLess(hi, 200.0 * 90.0 / 88.0)
+        self.assertFalse(any(line.get_visible() for line in self.widget._lines_by_lap[1]))
 
     def test_stepping_through_zones_wraps_around(self):
         self.widget.step_zone(+1)

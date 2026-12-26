@@ -96,6 +96,7 @@ class MainWindow(QMainWindow):
             self.worker.stop()
         self.garage_tab.shutdown()
         self.splits_tab.shutdown()
+        self.analyze_tab.shutdown()
         if self.thread is None:
             super().closeEvent(event)
             return

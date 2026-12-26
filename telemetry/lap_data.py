@@ -8,6 +8,7 @@ import os
 import csv
 import numpy as np
 from collections import defaultdict
+from operator import itemgetter
 
 
 # Channels to plot (csv_column, display_name, unit, invert_y)
@@ -28,16 +29,17 @@ RESAMPLE_POINTS = 2000
 # close to it (share of a lap); a car moves less than that in one tick.
 LINE_PCT = 0.01
 
-# SessionFlags bits: prefer irsdk.Flags; hard-coded fallback (verified 2026-04).
-# The start lights go to green in races only; the green flag is also shown to a
-# car on its qualifying laps.
-try:
-    from irsdk import Flags as _IRFlags
-    FLAG_START_GO = _IRFlags.start_go
-    FLAG_CHECKERED = _IRFlags.checkered
-except Exception:
-    FLAG_START_GO = 0x80000000
-    FLAG_CHECKERED = 0x00000001
+# SessionFlags bits, irsdk_Flags. The start lights go to green in races only;
+# the green flag is also shown to a car on its qualifying laps.
+FLAG_START_GO = 0x80000000
+FLAG_CHECKERED = 0x00000001
+
+# What is kept of every tick: the channels to plot, and what mini_sectors,
+# variance_analysis and the viewers need besides.
+_KEPT = (*(col for col, *_ in CHANNELS), 'LapCurrentLapTime', 'LatAccel', 'LonAccel')
+_COLUMNS = {*_KEPT, 'Lap', 'LapDistPct', 'SessionTime', 'SessionFlags', 'OnPitRoad', 'SessionNum', 'SimLap'}
+# Without one of these the ticks do not tell the lap times.
+_TIMING = {'Lap', 'LapDistPct', 'LastLapTime', 'LapCurrentLapTime'}
 
 
 def safe_float(val, default=None):
@@ -99,6 +101,28 @@ def load_with_metadata(csv_path):
       race_bounds  one [starting lap, finishing lap] per session of the
                    recording; None for a start or a checkered flag not seen.
     """
+    with open(csv_path, encoding='utf-8', newline='') as f:
+        rows = csv.reader(f)
+        return _group_laps(next(rows, []), rows)
+
+
+def load_session(session_dir):
+    """What load_with_metadata() and get_lap_times() tell about a recording,
+    with a single reading of its ticks: (laps, lap_meta, race_bounds, lap_times).
+    """
+    lap_times = {}
+    with open(os.path.join(session_dir, 'telemetry_detailed.csv'), encoding='utf-8', newline='') as f:
+        rows = csv.reader(f)
+        header = next(rows, [])
+        timed = _TIMING <= set(header)
+        if timed:
+            rows = _time_laps(header, rows, lap_times)
+        grouped = _group_laps(header, rows)
+    return *grouped, lap_times if timed else get_lap_times_from_summary(session_dir)
+
+
+def _group_laps(header, rows):
+    """See load_with_metadata()."""
     laps = defaultdict(list)
     lap_meta = defaultdict(lambda: {
         'on_pit_road': False,
@@ -112,84 +136,81 @@ def load_with_metadata(csv_path):
     last_lap = None
     crossed = False
 
-    with open(csv_path, 'r', encoding='utf-8') as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            lap = safe_float(row.get('Lap'))
-            pct = safe_float(row.get('LapDistPct'))
-            speed = safe_float(row.get('Speed_kmh'), 0)
-            session_time = safe_float(row.get('SessionTime'))
-            flags_raw = safe_float(row.get('SessionFlags'))
-            on_pit = safe_bool(row.get('OnPitRoad'))
+    names = [name for name in header if name in _COLUMNS]
+    if not {'Lap', 'LapDistPct'} <= set(names):
+        return {}, {}, []
+    wanted = itemgetter(*map(header.index, names))
 
-            if lap is None or pct is None:
-                continue
-            lap = int(lap)
+    for row in rows:
+        if len(row) < len(header):  # the last one, if the app was killed
+            row = row + [None] * (len(header) - len(row))
+        row = dict(zip(names, wanted(row)))
+        lap = safe_float(row.get('Lap'))
+        pct = safe_float(row.get('LapDistPct'))
+        speed = safe_float(row.get('Speed_kmh'), 0)
+        session_time = safe_float(row.get('SessionTime'))
+        flags_raw = safe_float(row.get('SessionFlags'))
+        on_pit = safe_bool(row.get('OnPitRoad'))
 
-            # Older recordings have no SessionNum, but SessionTime starts anew
-            # with every session.
-            session = (row.get('SessionNum'), session_time or 0)
-            if (last_session is None or session[0] != last_session[0]
-                    or session[1] < last_session[1]):
-                bounds = [None, None]
-                race_bounds.append(bounds)
-                in_starting_lap = False
-                last_pct = pct
-            last_session = session
+        if lap is None or pct is None:
+            continue
+        lap = int(lap)
 
-            # Race-bound detection uses ALL rows; flags are valid even when
-            # the player is stationary (pit box, grid, etc.).
-            flags_int = int(flags_raw or 0)
-            if bounds[0] is None and flags_int & FLAG_START_GO:
-                bounds[:] = [lap, None]
-                in_starting_lap = True
-            if in_starting_lap:
-                # At green the car is near the line, on either side of it and
-                # moving or still on the grid. The lap counter may go up once
-                # more; the lap it is in half-way round is the first of the race.
-                bounds[0] = lap
-                in_starting_lap = not last_pct < 0.5 <= pct
-            if bounds[1] is None and flags_int & FLAG_CHECKERED:
-                bounds[1] = lap
+        # Older recordings have no SessionNum, but SessionTime starts anew
+        # with every session.
+        session = (row.get('SessionNum'), session_time or 0)
+        if (last_session is None or session[0] != last_session[0]
+                or session[1] < last_session[1]):
+            bounds = [None, None]
+            race_bounds.append(bounds)
+            in_starting_lap = False
+            last_pct = pct
+        last_session = session
 
-            # The number goes up one row late: the first tick past the line
-            # still counts to the lap that ended there.
-            crossed_before, crossed = crossed, _crosses_line(last_pct, pct)
-            if lap != last_lap:
-                began_at_line = crossed or crossed_before
-                lap_meta[lap]['sim_lap'] = safe_float(row.get('SimLap'))
-            last_lap, last_pct = lap, pct
+        # Race-bound detection uses ALL rows; flags are valid even when
+        # the player is stationary (pit box, grid, etc.).
+        flags_int = int(flags_raw or 0)
+        if bounds[0] is None and flags_int & FLAG_START_GO:
+            bounds[:] = [lap, None]
+            in_starting_lap = True
+        if in_starting_lap:
+            # At green the car is near the line, on either side of it and
+            # moving or still on the grid. The lap counter may go up once
+            # more; the lap it is in half-way round is the first of the race.
+            bounds[0] = lap
+            in_starting_lap = not last_pct < 0.5 <= pct
+        if bounds[1] is None and flags_int & FLAG_CHECKERED:
+            bounds[1] = lap
 
-            # In a lap that began elsewhere (pits, grid, reset) that tick would
-            # draw a line from the start/finish line to the place it began at.
-            if pct < 0 or speed < 5 or (crossed and not began_at_line):
-                continue
+        # The number goes up one row late: the first tick past the line
+        # still counts to the lap that ended there.
+        crossed_before, crossed = crossed, _crosses_line(last_pct, pct)
+        if lap != last_lap:
+            began_at_line = crossed or crossed_before
+            lap_meta[lap]['sim_lap'] = safe_float(row.get('SimLap'))
+        last_lap, last_pct = lap, pct
 
-            values = {}
-            for col, _, _, _ in CHANNELS:
-                val = safe_float(row.get(col))
-                if col in ('Throttle', 'Brake'):
-                    if val is not None:
-                        val = val * 100.0
-                values[col] = val
+        # In a lap that began elsewhere (pits, grid, reset) that tick would
+        # draw a line from the start/finish line to the place it began at.
+        if pct < 0 or speed < 5 or (crossed and not began_at_line):
+            continue
 
-            # Extras needed by mini_sectors + variance + G-G scatter that
-            # aren't in CHANNELS (SteeringWheelTorque is in CHANNELS now).
-            values['LapCurrentLapTime'] = safe_float(row.get('LapCurrentLapTime'))
-            values['LatAccel'] = safe_float(row.get('LatAccel'))
-            values['LonAccel'] = safe_float(row.get('LonAccel'))
+        values = {col: safe_float(row.get(col)) for col in _KEPT}
+        for col in ('Throttle', 'Brake'):
+            if values[col] is not None:
+                values[col] *= 100.0
 
-            laps[lap].append((pct, values))
+        laps[lap].append((pct, values))
 
-            meta = lap_meta[lap]
-            meta['session'] = len(race_bounds) - 1
-            if on_pit is True:
-                meta['on_pit_road'] = True
-            if session_time is not None:
-                if meta['start_session_time'] is None or session_time < meta['start_session_time']:
-                    meta['start_session_time'] = session_time
-                if meta['end_session_time'] is None or session_time > meta['end_session_time']:
-                    meta['end_session_time'] = session_time
+        meta = lap_meta[lap]
+        meta['session'] = len(race_bounds) - 1
+        if on_pit is True:
+            meta['on_pit_road'] = True
+        if session_time is not None:
+            if meta['start_session_time'] is None or session_time < meta['start_session_time']:
+                meta['start_session_time'] = session_time
+            if meta['end_session_time'] is None or session_time > meta['end_session_time']:
+                meta['end_session_time'] = session_time
 
     for lap_num in laps:
         laps[lap_num].sort(key=lambda x: x[0])
@@ -414,59 +435,64 @@ def get_lap_times_from_ticks(csv_path):
     if not os.path.exists(csv_path):
         return None
 
+    lap_times = {}
+    with open(csv_path, encoding='utf-8', newline='') as f:
+        rows = csv.reader(f)
+        header = next(rows, [])
+        if not _TIMING <= set(header):
+            return None
+        for _ in _time_laps(header, rows, lap_times):
+            pass
+    return lap_times
+
+
+def _time_laps(header, rows, lap_times):
+    """Hand the rows on, and after the last one fill in lap_times. See
+    get_lap_times_from_ticks()."""
     per_lap = {}
     last_lap = last_pct = last_now = None  # of the row before
     finished = finished_at = None  # last lap seen to end at the line, and when
-    with open(csv_path, 'r', encoding='utf-8', newline='') as f:
-        # Plain reader + column indices: this runs over every session folder
-        # for the personal-best scan, so it must stay cheap.
-        reader = csv.reader(f)
-        header = next(reader, None) or []
-        try:
-            i_lap = header.index('Lap')
-            i_pct = header.index('LapDistPct')
-            i_last = header.index('LastLapTime')
-            i_clock = header.index('LapCurrentLapTime')
-        except ValueError:
-            return None
-        i_time = header.index('SessionTime') if 'SessionTime' in header else None
-        width = max(i_lap, i_pct, i_last, i_clock, i_time or 0) + 1
-        for n, row in enumerate(reader):
-            if len(row) < width:
-                continue
-            lap, pct = safe_float(row[i_lap]), safe_float(row[i_pct])
-            if lap is None or pct is None:
-                continue
-            now = safe_float(row[i_time]) if i_time is not None else None
-            if now is None:
-                now = n * _LEGACY_TICK_S
-            if last_now is not None and now < last_now:
-                # A new session: its first tick still has the old lap number.
-                last_now, last_pct, finished = now, pct, None
-                continue
-            if last_lap is not None and _crosses_line(last_pct, pct):
-                finished, finished_at = last_lap, now
-            last_lap, last_pct, last_now = int(lap), pct, now
+    # Column indices: this runs over every session folder for the personal-best
+    # scan, so it must stay cheap.
+    i_lap, i_pct, i_last, i_clock = map(header.index, ('Lap', 'LapDistPct', 'LastLapTime', 'LapCurrentLapTime'))
+    i_time = header.index('SessionTime') if 'SessionTime' in header else None
+    width = max(i_lap, i_pct, i_last, i_clock, i_time or 0) + 1
+    for n, row in enumerate(rows):
+        yield row
+        if len(row) < width:
+            continue
+        lap, pct = safe_float(row[i_lap]), safe_float(row[i_pct])
+        if lap is None or pct is None:
+            continue
+        now = safe_float(row[i_time]) if i_time is not None else None
+        if now is None:
+            now = n * _LEGACY_TICK_S
+        if last_now is not None and now < last_now:
+            # A new session: its first tick still has the old lap number.
+            last_now, last_pct, finished = now, pct, None
+            continue
+        if last_lap is not None and _crosses_line(last_pct, pct):
+            finished, finished_at = last_lap, now
+        last_lap, last_pct, last_now = int(lap), pct, now
 
-            state = per_lap.setdefault(
-                last_lap, {'start': now, 'seq': [], 'pre': [], 'shown': None})
-            # Every change of LastLapTime within the lap: (seconds, value).
-            published = safe_float(row[i_last])
-            if published is not None and published <= 0:
-                published = None
-            if not state['seq'] or state['seq'][-1][1] != published:
-                state['seq'].append((now - state['start'], published))
-            if pct > 0.5:
-                clock = safe_float(row[i_clock])
-                if clock is not None:
-                    state['pre'] = state['pre'][-1:] + [(pct, clock)]
-                    state['shown'] = published
+        state = per_lap.setdefault(
+            last_lap, {'start': now, 'seq': [], 'pre': [], 'shown': None})
+        # Every change of LastLapTime within the lap: (seconds, value).
+        published = safe_float(row[i_last])
+        if published is not None and published <= 0:
+            published = None
+        if not state['seq'] or state['seq'][-1][1] != published:
+            state['seq'].append((now - state['start'], published))
+        if pct > 0.5:
+            clock = safe_float(row[i_clock])
+            if clock is not None:
+                state['pre'] = state['pre'][-1:] + [(pct, clock)]
+                state['shown'] = published
 
     if finished is not None and (now - finished_at >= _MIN_TIME_FOR_LAST_LAP_UPDATE_S
                                  or published != per_lap[finished]['shown']):
         finished = None  # the sim had its say
 
-    lap_times = {}
     for lap in sorted(per_lap):
         estimate = _lap_clock_at_line(per_lap[lap]['pre'])
         if estimate is None or estimate <= 0:
@@ -481,7 +507,6 @@ def get_lap_times_from_ticks(csv_path):
         elif lap == finished:
             lap_times[lap] = round(estimate, 3)
         # else: the sim reported no valid time for this lap (reset, tow, …).
-    return lap_times
 
 
 def _published_lap_time(following_seq, estimate, shown_before):
