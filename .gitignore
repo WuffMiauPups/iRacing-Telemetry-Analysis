@@ -39,6 +39,9 @@ dist/
 # Project-specific: live session output stays out of git
 race_logs/
 
+# Recorded voices of the race engineer are private
+voices/
+
 # Claude Code worktrees
 .claude/
 

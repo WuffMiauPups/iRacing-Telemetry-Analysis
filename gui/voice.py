@@ -1,20 +1,25 @@
 """The race engineer on the strategy page: his voice, what he said last, and the record with what became of it."""
+from collections import deque
 import json
 from pathlib import Path
 import time
 
-from PySide6.QtCore import QLocale, QObject, QSettings, Qt
+from PySide6.QtCore import QLocale, QObject, QSettings, Qt, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QHeaderView,
                                QPushButton, QSlider, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from engineer.strategy.calls import LOG
+from gui import own_voice
+from gui.own_voice import Player
 from gui.session_view import timestamp
 from gui.style import dec, text
 from telemetry.theme import GAIN, INK, LOSS, MUTED, TEXT
 
 FRESH = 5.                    # seconds after which a call comes too late to be spoken
 ENGINES = 'winrt', 'sapi'     # the voices of Windows, the better ones first
+BEGIN = .3                    # seconds after which a voice of Windows shows that it speaks
+RECORDED = 'voices/'          # and the name of a folder: a voice of one's own, see gui/own_voice.py
 TRIAL = 'Nächste Runde Box. Du kommst frei raus. 11 müssen noch stoppen.'
 NOTHING = 'Noch keine Ansage in diesem Rennen'
 SILENT = 'Verfügbar mit einer deutschen Stimme in Windows'
@@ -84,12 +89,19 @@ def read(path):
 
 
 class Speaker(QObject):
-    """A German voice of the system. It is started when it is needed for the first time."""
+    """A German voice of the system or a recorded one. It is started when it is needed for the first time."""
 
     def __init__(self, store):
         super().__init__()
         self.store = store
         self.tts = None
+        self.own = None          # the recorded voice, if one is chosen
+        self.player = Player()
+        self.waiting = deque()   # calls that have to wait for the one before
+        self.told = 0.           # when a voice of Windows was last told to speak
+        self.clock = QTimer(self)
+        self.clock.setInterval(50)
+        self.clock.timeout.connect(self.next)
         self.on = store.value('voice', 'yes') != 'no'
         try:
             self.volume = min(max(int(store.value('voice_volume', 100)), 0), 100)
@@ -110,14 +122,25 @@ class Speaker(QObject):
             self.choose(self.store.value('voice_name', ''))
         return bool(self.voices())
 
-    def voices(self):
+    def system(self):
+        """The German voices of Windows."""
         return [v.name() for v in self.tts.availableVoices() if v.locale().language() == QLocale.German]
 
+    def voices(self):
+        """All that can be chosen, the recorded ones as RECORDED and the name of their folder."""
+        return [RECORDED + folder.name for folder in own_voice.voices()] + self.system()
+
+    def chosen(self):
+        return RECORDED + self.own.folder.name if self.own else self.tts.voice().name()
+
     def choose(self, name):
+        if name not in self.voices():
+            return
+        self.own = own_voice.Voice(own_voice.FOLDER / name[len(RECORDED):]) if name.startswith(RECORDED) else None
         for voice in self.tts.availableVoices():
             if voice.name() == name:
                 self.tts.setVoice(voice)
-                self.store.setValue('voice_name', name)
+        self.store.setValue('voice_name', name)
 
     def set_volume(self, percent):
         self.volume = percent
@@ -133,10 +156,32 @@ class Speaker(QObject):
 
     def say(self, line):
         """One call after the other, none cuts the one before it off."""
-        if self.start():
+        if not self.start():
+            return
+        if self.own is None and not self.waiting and not self.player.busy():
             self.tts.enqueue(line)
+        else:
+            self.waiting.append(line)
+            self.next()
+
+    def next(self):
+        """The next call that waits, as soon as nobody speaks. What was not recorded is left to a voice of Windows."""
+        speaking = time.monotonic() < self.told + BEGIN or self.tts.state() in (self.tts.State.Speaking, self.tts.State.Synthesizing)
+        if self.waiting and not self.player.busy() and not speaking:
+            line = self.waiting.popleft()
+            sound = self.own.sound(line) if self.own else None
+            if (sound is None or not self.player.play(sound, self.volume / 100)) and self.system():
+                self.tts.enqueue(line)
+                self.told = time.monotonic()
+        if self.waiting:
+            self.clock.start()
+        else:
+            self.clock.stop()
 
     def stop(self):
+        self.waiting.clear()
+        self.clock.stop()
+        self.player.stop()
         if self.tts is not None:
             self.tts.stop()
 
@@ -255,18 +300,21 @@ class Record(QDialog):
         foot.addWidget(self.trial)
         page.addLayout(foot)
 
+        self.voice.currentIndexChanged.connect(lambda: self.speaker.choose(self.voice.currentData()))
+
+    def fill(self):
+        """The voices to choose from, and the races: the one on the page, then the recorded ones."""
         able = self.speaker.start()
+        self.voice.blockSignals(True)
+        self.voice.clear()
         for name in self.speaker.voices() if able else ():
-            self.voice.addItem(name.replace('Microsoft ', ''), name)
+            self.voice.addItem(name.replace('Microsoft ', '').replace(RECORDED, ''), name)
         if able:
-            self.voice.setCurrentIndex(max(0, self.voice.findData(self.speaker.tts.voice().name())))
-            self.voice.currentIndexChanged.connect(lambda: self.speaker.choose(self.voice.currentData()))
+            self.voice.setCurrentIndex(max(0, self.voice.findData(self.speaker.chosen())))
+        self.voice.blockSignals(False)
         for part in (self.voice, self.volume, self.trial):
             part.setEnabled(able)
             part.setToolTip('' if able else SILENT)
-
-    def fill(self):
-        """The races to choose from: the one on the page, then the recorded ones."""
         self.source.blockSignals(True)
         self.source.clear()
         if self.bar.calls:

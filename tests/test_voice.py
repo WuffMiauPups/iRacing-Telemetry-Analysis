@@ -1,8 +1,11 @@
 """The race engineer on the strategy page: what is spoken, what is shown and what the record says. No sound is made."""
 import json
 import os
+import sys
 import time
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -12,7 +15,7 @@ from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
 from engineer.strategy.calls import LOG
-from gui import voice
+from gui import own_voice, voice
 from gui.strategy_tab import StrategyTab
 
 BOX = dict(kind='box', lap=5, text='Box, Box. Letzte Runde mit Sprit. Du kommst frei raus.', last=5, said='free', chance=.93,
@@ -25,6 +28,13 @@ HOLD = dict(kind='hold', lap=3, text='Auto 24 hält dich auf.', car='24', last=5
 @pytest.fixture
 def app():
     return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(autouse=True)
+def folder(tmp_path, monkeypatch):
+    """No recorded voice of whoever runs the tests."""
+    monkeypatch.setattr(own_voice, 'FOLDER', tmp_path / 'voices')
+    return tmp_path / 'voices'
 
 
 @pytest.fixture
@@ -90,6 +100,9 @@ def test_the_page_shows_the_last_call_and_why_he_is_silent(bar):
 class Tts:
     """In the place of QTextToSpeech."""
 
+    class State:
+        Ready, Speaking, Synthesizing = range(3)
+
     class Voice:
         def __init__(self, name, language):
             self._name, self._language = name, language
@@ -104,6 +117,10 @@ class Tts:
     def __init__(self, languages=('de_DE', 'de_DE', 'en_US')):
         self.voices = [self.Voice(name, language) for name, language in zip(('Stefan', 'Katja', 'Zira'), languages)]
         self.now, self.log = self.voices[0], []
+        self.speaking = self.State.Ready
+
+    def state(self):
+        return self.speaking
 
     def availableVoices(self):
         return self.voices
@@ -138,6 +155,114 @@ def test_without_a_german_voice_nothing_is_spoken(app, store):
     speaker.tts = Tts(languages=('en_US', 'en_GB', 'en_US'))
     speaker.say('Box, Box.')
     assert speaker.tts.log == []
+
+
+@pytest.fixture
+def max_(app, store, folder, monkeypatch):
+    """A speaker with the recorded voice of Max, who said three things, and what is played and when."""
+    (folder / 'Max').mkdir(parents=True)
+    for i, name in enumerate(('Satz 01', 'Satz 13', 'Auto 7', 'Satz 18'), 1):
+        own_voice.write(folder / 'Max' / f'{name}.wav', np.full(48 * i, i))
+    speaker = voice.Speaker(store)
+    speaker.tts, speaker.played = Tts(), []
+    speaker.time = 100.
+    monkeypatch.setattr(voice.time, 'monotonic', lambda: speaker.time)
+
+    def play(sound, volume):
+        speaker.played.append((int(sound[0]), volume))
+        speaker.player.until = speaker.time + 2.
+        return True
+    monkeypatch.setattr(speaker.player, 'play', play)
+    monkeypatch.setattr(speaker.player, 'stop', lambda: setattr(speaker.player, 'until', 0.))
+    speaker.choose('voices/Max')
+    return speaker
+
+
+def test_a_recorded_voice_is_chosen_and_kept(max_, store, folder):
+    assert max_.voices() == ['voices/Max', 'Stefan', 'Katja'] and max_.chosen() == 'voices/Max'
+    max_.set_volume(50)
+    max_.say('Nächste Runde Box.')
+    assert max_.played == [(1, .5)] and ('enqueue', 'Nächste Runde Box.') not in max_.tts.log
+    again = voice.Speaker(store)
+    again.tts = Tts()
+    again.choose(store.value('voice_name'))
+    assert again.chosen() == 'voices/Max'
+    max_.choose('Katja')
+    assert max_.chosen() == 'Katja' and max_.own is None and store.value('voice_name') == 'Katja'
+    # The folder is gone: a voice of Windows speaks.
+    for path in (folder / 'Max').iterdir():
+        path.unlink()
+    last = voice.Speaker(store)
+    last.tts = Tts()
+    last.choose('voices/Max')
+    assert last.chosen() == 'Stefan' and last.voices() == ['Stefan', 'Katja']
+
+
+def test_what_was_not_recorded_is_left_to_windows_and_nobody_interrupts(max_):
+    for line in ('Nächste Runde Box.', 'Auto 47 ist in der Box. Bleib draußen.', 'Auto 7 ist in der Box. Bleib draußen.'):
+        max_.say(line)
+    assert max_.played == [(1, 1.)] and max_.tts.log == []  # he still speaks
+    max_.time += 2.1
+    max_.next()
+    assert max_.tts.log == [('enqueue', 'Auto 47 ist in der Box. Bleib draußen.')]
+    max_.time += .1
+    max_.next()  # the voice of Windows has not said yet that it speaks
+    max_.time, max_.tts.speaking = max_.time + 1., Tts.State.Speaking
+    max_.next()
+    assert len(max_.played) == 1 and max_.clock.isActive()
+    max_.tts.speaking = Tts.State.Ready
+    max_.next()
+    assert max_.played == [(1, 1.), (3, 1.)] and not max_.clock.isActive()
+
+
+def test_a_recorded_voice_stops_when_it_is_switched_off(max_):
+    max_.say('Nächste Runde Box.')
+    max_.say('Bleib draußen.')
+    max_.switch(False)
+    assert not max_.waiting and not max_.player.busy() and not max_.clock.isActive()
+    max_.next()
+    assert max_.played == [(1, 1.)]
+
+
+def test_windows_speaks_if_the_recording_cannot_be_played(max_, monkeypatch):
+    monkeypatch.setattr(max_.player, 'play', lambda sound, volume: False)
+    max_.say('Nächste Runde Box.')
+    assert max_.tts.log == [('enqueue', 'Nächste Runde Box.')]
+
+
+def test_the_player_gives_windows_a_file_with_the_right_loudness(monkeypatch):
+    given = []
+    monkeypatch.setitem(sys.modules, 'winsound', SimpleNamespace(
+        SND_FILENAME=1, SND_ASYNC=2, SND_NODEFAULT=4,
+        PlaySound=lambda path, flags: given.append((path and own_voice.wave.open(path).readframes(9), flags))))
+    player = own_voice.Player()
+    assert not player.busy()
+    assert player.play(np.full(48000, 1000, '<i2'), .5) and player.busy()
+    assert given == [(np.full(9, 500, '<i2').tobytes(), 7)]
+    player.stop()
+    assert not player.busy() and given[-1] == (None, 0)
+
+    def broken(path, flags):
+        raise RuntimeError('no device')
+    monkeypatch.setattr(sys.modules['winsound'], 'PlaySound', broken)
+    assert not player.play(np.zeros(9, '<i2'), 1.) and not player.busy()
+
+
+def test_the_window_offers_recorded_voices_by_their_name(max_, app, store, folder, tmp_path):
+    bar = voice.Bar(store, tmp_path)
+    bar.speaker = max_
+    bar.open()
+    assert [bar.record.voice.itemText(i) for i in range(bar.record.voice.count())] == ['Max', 'Stefan', 'Katja']
+    assert bar.record.voice.currentText() == 'Max'
+    bar.record.voice.setCurrentIndex(2)
+    assert max_.chosen() == 'Katja'
+    # One that was cut while the app is running is there the next time the window is opened.
+    (folder / 'Anna').mkdir()
+    own_voice.write(folder / 'Anna' / 'Satz 01.wav', np.ones(9))
+    bar.open()
+    assert [bar.record.voice.itemText(i) for i in range(bar.record.voice.count())] == ['Anna', 'Max', 'Stefan', 'Katja']
+    assert bar.record.voice.currentText() == 'Katja' and max_.chosen() == 'Katja'
+    bar.record.close()
 
 
 def test_a_broken_setting_does_not_stop_the_page(app, store):

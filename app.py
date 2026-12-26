@@ -18,7 +18,7 @@ import os
 import sys
 
 from PySide6.QtWidgets import QApplication, QMainWindow, QTabWidget
-from PySide6.QtCore import Qt, QThread
+from PySide6.QtCore import Qt, QThread, QTimer
 
 import config
 from gui.style import apply_theme, Shell
@@ -114,6 +114,9 @@ def main():
     app = QApplication(sys.argv)
     win = MainWindow(offline="--offline" in sys.argv)
     win.show()
+    voice = win.strategy_tab.engineer.speaker
+    if voice.on:  # loading it holds up the recording for a moment: now, not in the middle of a race
+        QTimer.singleShot(0, voice.start)
     sys.exit(app.exec())
 
 

@@ -191,6 +191,18 @@ python -m telemetry.lap_analysis race_logs/<session_folder>
 python -m telemetry.track_map <file.ibt> ...
 ```
 
+**A voice of your own for the race engineer.** Without anything behind it the
+command prints the 24 sentences and the numbers that have to be read aloud. One
+recording of all of them, from a phone for example, becomes a voice that the
+Strategie page offers beside those of Windows. Single pieces can be recorded
+again. The folder `voices/` stays out of git.
+
+```bash
+python -m gui.cut_voice
+python -m gui.cut_voice <recording> <name>
+python -m gui.cut_voice <recording> <name> "Satz 07" "Auto 17"
+```
+
 **Without a window.** `python main.py` is the old terminal view. It records and
 finishes a session like the app, but has no analysis.
 
@@ -210,6 +222,8 @@ gui/
   standby.py               Start page: the last drives, while iRacing is not running
   strategy_tab.py          Strategie tab: pit window, gaps and fuel during a race
   voice.py                 The race engineer: his voice, the last call and the record
+  own_voice.py             His calls put together from recorded sentences and numbers
+  cut_voice.py             Cuts a recording into those pieces, on the command line
   analyze_tab.py           Analyse tab: session list + 4 plot sub-tabs + CSV export
   compare_tab.py           Vergleich tab: two-session overlay + sector delta table
   splits_tab.py            Splitzeiten tab: lap times of five driver levels and your own
@@ -262,6 +276,7 @@ tests/                     Run without iRacing: python -m pytest
 
 track_db/                  Per-track layout JSON (checked in; small and reusable)
 race_logs/                 (gitignored) Per-session output folders
+voices/                    (gitignored) Recorded voices of the race engineer
 ```
 
 ## Data flow

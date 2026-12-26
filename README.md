@@ -46,7 +46,9 @@ If the race needs a stop, a race engineer talks to you, in German: which car
 holds you up and that you should stop after it, who has just gone into the pits,
 the last lap your fuel lasts for, and whether you come out into a gap. He counts
 in that the others have to stop as well, and promises a gap only with every car
-in sight. A record shows afterwards what he said and what became of it.
+in sight. A record shows afterwards what he said and what became of it. He
+speaks with a voice of Windows, or with
+[one you recorded yourself](docs/how-it-works.md#command-line).
 
 So far it knows one combination: Monza with the Ferrari 296 GT3.
 
