@@ -16,6 +16,8 @@ import csv
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QStandardItemModel, QStandardItem
 
+from telemetry.names import MODES
+
 
 SESSION_SUFFIXES = (
     'Lone_Qualify',
@@ -111,11 +113,12 @@ class LogBrowserModel(QStandardItemModel):
             root.appendRow([track_item, QStandardItem(''), QStandardItem('')])
 
             for s in sessions:
-                name_item = QStandardItem(f"{s['session_type']}")
+                name_item = QStandardItem(MODES.get(s['session_type'], s['session_type']))
                 name_item.setEditable(False)
                 name_item.setData(s['path'], self.PATH_ROLE)
 
-                date_item = QStandardItem(f"{s['date']}  {s['time']}")
+                year, month, day = s['date'].split('-')
+                date_item = QStandardItem(f"{day}.{month}.{year[2:]}, {s['time']}")
                 date_item.setEditable(False)
 
                 laps_item = QStandardItem('—' if s['laps'] is None else str(s['laps']))

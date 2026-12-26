@@ -1,9 +1,10 @@
 """Plot only the selected laps. No raw channels kept in the index."""
 import numpy as np
 from matplotlib.figure import Figure
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
-from PySide6.QtWidgets import QWidget,QVBoxLayout,QHBoxLayout,QComboBox,QLabel
-from gui.chart_style import caption
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+from PySide6.QtWidgets import QFrame,QVBoxLayout,QHBoxLayout,QComboBox,QLabel
+from gui.chart_style import Toolbar,caption
+from telemetry import theme
 from telemetry.engineering import aligned,lap_data,subsamples
 
 DEG = 180/np.pi
@@ -58,9 +59,9 @@ GROUPS = {
 WHOLE_GROUP = "Ganze Gruppe"
 
 
-class EngineeringPlot(QWidget):
+class EngineeringPlot(QFrame):
     def __init__(self):
-        super().__init__()
+        super().__init__(objectName="card")
         layout = QVBoxLayout(self)
         self.group = QComboBox()
         self.group.addItems(GROUPS)
@@ -70,14 +71,14 @@ class EngineeringPlot(QWidget):
         line = QHBoxLayout()
         line.addWidget(self.group,2)
         line.addWidget(self.single,1)
+        self.figure = theme.figure(Figure(figsize=(5,4)))
+        self.canvas = FigureCanvasQTAgg(self.figure)
+        self.toolbar = Toolbar(self.canvas,self)
+        line.addWidget(self.toolbar)
         layout.addLayout(line)
-        self.info = QLabel()
+        self.info = QLabel(objectName="summary")
         self.info.setWordWrap(True)
         layout.addWidget(self.info)
-        self.figure = Figure(figsize=(5,4),facecolor="#10161e")
-        self.canvas = FigureCanvasQTAgg(self.figure)
-        self.toolbar = NavigationToolbar2QT(self.canvas,self)
-        layout.addWidget(self.toolbar)
         layout.addWidget(self.canvas,1)
         self.inputs = []
         self.group.currentTextChanged.connect(self.render)
@@ -110,10 +111,10 @@ class EngineeringPlot(QWidget):
             self.info.setText(str(e))
             self.canvas.draw_idle()
             return
-        self.info.setText("   ·   ".join(tag for tag,*_ in curves) +
-                          ("   |   Δ über null = B verliert Zeit" if len(curves)==2 else ""))
+        self.info.setText("&nbsp;&nbsp;&nbsp;".join(f'<span style="color:{col}">●</span> {tag}' for tag,col,*_ in curves) +
+                          ("&nbsp;&nbsp;&nbsp;Δ über null: B verliert Zeit" if len(curves)==2 else ""))
         if not curves:
-            self.info.setText("Wähle eine gefilterte Runde.")
+            self.info.setText("Diese Aufzeichnung hat keine gewertete Runde.")
             self.canvas.draw_idle()
             return
         self._offer_channels(curves)
@@ -130,11 +131,7 @@ class EngineeringPlot(QWidget):
         axes = self.figure.subplots(len(group)+int(len(curves)==2),1,sharex=True,squeeze=False)[:,0]
         self.figure.subplots_adjust(left=.14,right=.98,top=.98,bottom=.1,hspace=.17)
         for ax in axes:
-            ax.set_facecolor("#151d27")
-            ax.tick_params(colors="#b9cddd",labelsize=8)
-            ax.grid(color="#303c4b",linewidth=.65)
-            for s in ax.spines.values():
-                s.set_visible(False)
+            theme.axes(ax)
         for ax,(key,label,factor) in zip(axes,group):
             caption(ax,label if len(label)<14 else label[:12]+"…")
 
@@ -146,10 +143,10 @@ class EngineeringPlot(QWidget):
                 if vals is not None:
                     ax.plot(x,vals*factor,color=color,lw=1.15,label=tag)
         if len(curves)==2:
-            axes[-1].axhline(0,color="white",lw=.6)
+            axes[-1].axhline(0,color=theme.MUTED,lw=1)
             axes[-1].plot(curves[0][3][0],curves[1][3][1]-curves[0][3][1],
-                          color="#ffdb83",lw=1.35)
+                          color=theme.INK,lw=1.35)
             caption(axes[-1],"Δ","s")
         axes[-1].set_xlim(0,100)
-        axes[-1].set_xlabel("Rundenposition in %",color="white",fontsize=9)
+        axes[-1].set_xlabel("Position auf der Strecke in %",color=theme.MUTED,fontsize=9)
         self.canvas.draw_idle()

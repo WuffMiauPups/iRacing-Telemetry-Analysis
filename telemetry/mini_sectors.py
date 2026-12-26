@@ -7,10 +7,7 @@
 import os
 import numpy as np
 
-import matplotlib
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt
-
+from telemetry import theme
 from telemetry.lap_data import LINE_PCT
 
 
@@ -270,14 +267,6 @@ def compute_theoretical_best(laps_sectors):
     return sum(best_times), donors
 
 
-def _format_time(seconds):
-    if seconds is None:
-        return '—'
-    m = int(seconds // 60)
-    s = seconds - m * 60
-    return f'{m}:{s:05.2f}'
-
-
 def build_sector_figure(laps_sectors, lap_times, best_lap,
                          theoretical_best_total, donor_laps, labels, figure=None):
     """Render the mini-sector heatmap onto a matplotlib Figure.
@@ -290,7 +279,6 @@ def build_sector_figure(laps_sectors, lap_times, best_lap,
     Returns the Figure, or None if laps_sectors is empty.
     """
     from matplotlib.figure import Figure
-    import matplotlib as _mpl
 
     if not laps_sectors:
         return None
@@ -314,61 +302,40 @@ def build_sector_figure(laps_sectors, lap_times, best_lap,
                 matrix[r, c] = t - sector_best[c]
 
     if figure is None:
-        figure = Figure(figsize=(18, max(4, 0.3 * n_laps + 2)), facecolor='#10161e')
+        figure = Figure(figsize=(18, max(4, 0.3 * n_laps + 2)))
     else:
         figure.clear()
-        figure.patch.set_facecolor('#10161e')
+    theme.figure(figure)
+    ax = theme.axes(figure.add_subplot(111), grid=None)
 
-    ax = figure.add_subplot(111)
-    ax.set_facecolor('#151d27')
-
-    cmap = _mpl.cm.RdYlGn_r.copy()
-    cmap.set_bad(color='#344252')
     vmax = np.nanpercentile(matrix, 95) if np.any(~np.isnan(matrix)) else 1.0
-    im = ax.imshow(np.ma.masked_invalid(matrix), aspect='auto', cmap=cmap,
+    im = ax.imshow(np.ma.masked_invalid(matrix), aspect='auto', cmap=theme.heat(),
                    vmin=0, vmax=max(vmax, 0.1), interpolation='nearest')
+    # Gaps between the cells, wider ones between the three main sectors.
+    for edge in range(1, N_MINI_SECTORS):
+        ax.axvline(edge - .5, color=theme.PANEL, linewidth=7 if edge % MINI_PER_MAIN == 0 else 1.5)
+    for edge in range(1, n_laps):
+        ax.axhline(edge - .5, color=theme.PANEL, linewidth=1.5)
 
-    ax.set_xticks(range(N_MINI_SECTORS))
-    ax.set_xticklabels([f'{i+1}' for i in range(N_MINI_SECTORS)],
-                       color='white', fontsize=8)
+    # Under each sector the lap that was fastest there.
+    ax.set_xticks(range(N_MINI_SECTORS), [
+        f'{i+1}' + (f'\n{labels[d]}' if d is not None else '')
+        for i, d in enumerate(donor_laps or [None] * N_MINI_SECTORS)])
     ax.set_yticks(range(n_laps))
-    row_labels = []
-    for ln in lap_nums:
-        lt = lap_times.get(ln)
-        base = labels[ln]
-        if lt:
-            base += f' ({_format_time(lt)})'
-        if ln == best_lap:
-            base += ' BEST'
-        row_labels.append(base)
-    ax.set_yticklabels(row_labels, color='white', fontsize=8)
-
-    for idx in (MINI_PER_MAIN - 0.5, 2 * MINI_PER_MAIN - 0.5):
-        ax.axvline(idx, color='white', linewidth=2.0, alpha=0.8)
-
-    ax.set_xlabel('Mini-Sektor (1–21, S1/S2/S3 getrennt durch weiße Linien)',
-                  color='white', fontsize=11)
-    ax.set_ylabel('Runde', color='white', fontsize=11)
-    for spine in ax.spines.values():
-        spine.set_color('#344252')
-
-    title = 'Mini-Sektor Delta zur Sektor-Bestzeit [s]'
+    ax.set_yticklabels([theme.lap(labels[ln], lap_times.get(ln)) for ln in lap_nums])
+    for tick, ln in zip(ax.get_yticklabels(), lap_nums):
+        tick.set_color(theme.YOU if ln == best_lap else theme.TEXT)
+    for part in range(N_MINI_SECTORS // MINI_PER_MAIN):
+        ax.text((part + .5) * MINI_PER_MAIN - .5, 1.01, f'Sektor {part + 1}', transform=ax.get_xaxis_transform(),
+                color=theme.TEXT, ha='center', va='bottom', fontsize=9.5)
+    title = 'Zeitverlust je Abschnitt gegenüber der eigenen Bestzeit in s'
     if theoretical_best_total is not None:
-        title += f'    |    Theoretische Bestzeit: {_format_time(theoretical_best_total)}'
-    ax.set_title(title, color='white', fontsize=13, fontweight='bold')
+        title += f'      Theoretische Bestzeit {theme.clock(theoretical_best_total)}'
+    theme.title(ax, title, pad=24)
+    ax.set_xlabel('Abschnitt und die Runde, die dort am schnellsten war')
 
-    cbar = figure.colorbar(im, ax=ax, shrink=0.8)
-    cbar.ax.yaxis.set_tick_params(color='white')
-    cbar.outline.set_edgecolor('#344252')
-    for lbl in cbar.ax.get_yticklabels():
-        lbl.set_color('white')
-
-    if donor_laps and any(d is not None for d in donor_laps):
-        donor_str = 'Sektor-Donors: ' + ' '.join(
-            f'S{i+1}={labels[d]}' if d is not None else f'S{i+1}=—'
-            for i, d in enumerate(donor_laps))
-        figure.text(0.01, 0.01, donor_str, color='#a2b1c4',
-                     fontsize=7, family='monospace')
+    scale = theme.axes(figure.colorbar(im, ax=ax, pad=.015, fraction=.02).ax, grid=None)
+    scale.yaxis.set_major_formatter(lambda x, _: f'{x:.2f}'.replace('.', ','))
 
     figure.tight_layout()
     return figure

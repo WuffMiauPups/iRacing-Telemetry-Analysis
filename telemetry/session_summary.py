@@ -6,6 +6,7 @@ matplotlib.use('Agg')  # Non-interactive backend (no GUI needed)
 import matplotlib.pyplot as plt
 import matplotlib.ticker as ticker
 
+from telemetry import theme
 from telemetry.lap_data import drop_fragments, filter_laps, load_with_metadata
 from telemetry.session_meta import load_session_meta
 
@@ -262,30 +263,26 @@ def _generate_position_graph(session_dir, laps, track_name, timestamp):
     if len(lap_nums) < 2:
         return
 
-    fig, ax = plt.subplots(figsize=(12, 5))
-
-    # Dark theme
-    fig.patch.set_facecolor('#1a1a2e')
-    ax.set_facecolor('#16213e')
+    fig = theme.figure(plt.figure(figsize=(12, 5)))
+    ax = theme.axes(fig.add_subplot())
 
     # Plot position line
-    ax.plot(lap_nums, positions, color='#00ff88', linewidth=2.5, marker='o',
-            markersize=6, markerfacecolor='#00ff88', markeredgecolor='white',
-            markeredgewidth=1, zorder=5)
+    ax.plot(lap_nums, positions, color=theme.YOU, linewidth=2.5, marker='o',
+            markersize=6, markeredgecolor=theme.PANEL, markeredgewidth=1, zorder=5)
 
     # Fill area under the line
     max_pos = max(positions)
     ax.fill_between(lap_nums, positions, max_pos + 1,
-                     color='#00ff88', alpha=0.1)
+                     color=theme.YOU, alpha=0.1, linewidth=0)
 
     # Highlight best position
     best_pos = min(positions)
     best_lap_idx = positions.index(best_pos)
-    ax.plot(lap_nums[best_lap_idx], best_pos, marker='*', markersize=15,
-            color='#FFD700', zorder=10)
+    ax.plot(lap_nums[best_lap_idx], best_pos, marker='o', markersize=10,
+            color=theme.INK, zorder=10)
     ax.annotate(f'P{best_pos}', (lap_nums[best_lap_idx], best_pos),
                 textcoords="offset points", xytext=(10, -15),
-                color='#FFD700', fontsize=10, fontweight='bold')
+                color=theme.INK, fontsize=11, zorder=11)
 
     # Invert Y axis (P1 at top)
     ax.invert_yaxis()
@@ -294,32 +291,24 @@ def _generate_position_graph(session_dir, laps, track_name, timestamp):
     ax.set_ylim(max_pos + 0.5, 0.5)
 
     # Labels
-    ax.set_xlabel('Runde', color='white', fontsize=12)
-    ax.set_ylabel('Position', color='white', fontsize=12)
-    ax.set_title(f'Positionsverlauf - {track_name}\n{timestamp.strftime("%d.%m.%Y")}',
-                 color='white', fontsize=14, fontweight='bold', pad=15)
-
-    # Grid
-    ax.grid(True, alpha=0.2, color='white')
-    ax.tick_params(colors='white')
+    ax.set_xlabel('Runde', fontsize=11)
+    ax.set_ylabel('Position', fontsize=11)
+    ax.set_title(f'Position im Rennen, {track_name}, {timestamp.strftime("%d.%m.%Y")}',
+                 loc='left', color=theme.INK, fontsize=14, pad=15)
 
     # Y-axis: only integer positions
     ax.yaxis.set_major_locator(ticker.MaxNLocator(integer=True))
     ax.xaxis.set_major_locator(ticker.MaxNLocator(integer=True))
 
-    # Spine colors
-    for spine in ax.spines.values():
-        spine.set_color('#333333')
-
     # Start/finish annotations
     if lap_nums[0] == 0:
         ax.annotate(f'Start P{positions[0]}', (lap_nums[0], positions[0]),
                     textcoords="offset points", xytext=(15, 5),
-                    color='#aaaaaa', fontsize=9)
+                    color=theme.MUTED, fontsize=9)
     if laps[-1]['position']:
-        ax.annotate(f'Finish P{positions[-1]}', (lap_nums[-1], positions[-1]),
-                    textcoords="offset points", xytext=(-60, 5),
-                    color='#aaaaaa', fontsize=9)
+        ax.annotate(f'Ziel P{positions[-1]}', (lap_nums[-1], positions[-1]),
+                    textcoords="offset points", xytext=(-45, 8),
+                    color=theme.MUTED, fontsize=9)
 
     plt.tight_layout()
     plt.savefig(graph_path, dpi=150, facecolor=fig.get_facecolor(), edgecolor='none')

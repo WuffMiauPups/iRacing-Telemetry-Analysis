@@ -40,16 +40,16 @@ def test_the_panel_shows_the_plan_of_the_strategy(app, store):
     advisor = fed(recording(), upto=1100)
     panel.update_snapshot({'fuel_plan': advisor.advice(110.0, 30.0, 13.2, True)})
     assert labels(panel) == {'lap': ('Runde 5 · 20,0 l', 'none'), 'range': ('10,0 R', 'none'),
-                             'rest': ('14,0 l · reicht', 'ok'), 'extra': ('12,0 l · Reserve', 'warn'),
-                             'stop': ('keiner', 'ok'), 'note': 'Boxenzeit nicht eingerechnet'}
+                             'rest': ('14,0 l · reicht', 'good'), 'extra': ('12,0 l · Reserve', 'warn'),
+                             'stop': ('keiner', 'good'), 'note': 'Boxenzeit nicht eingerechnet'}
     # Enough for a lap more too: nothing to say about stops.
     panel.update_snapshot({'fuel_plan': advisor.advice(110.0, 30.0, 11.8, True)})
-    assert labels(panel)['extra'] == ('12,0 l · reicht', 'ok') and labels(panel)['note'] == ''
+    assert labels(panel)['extra'] == ('12,0 l · reicht', 'good') and labels(panel)['note'] == ''
     # The same without the right to fill up: nothing on stops, not even 'none', and why.
     for refuel, why in ((None, 'Reglement ungeklärt'), (False, 'Betankung verboten')):
         panel.update_snapshot({'fuel_plan': advisor.advice(110.0, 30.0, 13.2, refuel)})
         assert labels(panel) == {'lap': ('Runde 5 · 20,0 l', 'none'), 'range': ('10,0 R', 'none'),
-                                 'rest': ('14,0 l · reicht', 'ok'), 'extra': ('12,0 l · Reserve', 'warn'),
+                                 'rest': ('14,0 l · reicht', 'good'), 'extra': ('12,0 l · Reserve', 'warn'),
                                  'stop': ('—', 'none'), 'note': why + ' · Boxenzeit nicht eingerechnet'}
     # 16 l reserve: 2 l are missing. Not known whether filling up is allowed: no stop, and why.
     panel.update_snapshot({'fuel_plan': advisor.advice(110.0, 30.0, 16.0, None)})
@@ -87,9 +87,9 @@ def test_the_panel_names_the_lap_the_leader_adds(app, store):
     from gui.fuel_panel import FuelPanel
     panel = FuelPanel(store=store())
     panel.update_snapshot({'fuel_plan': leader_advice(race(60), upto=450)})
-    assert labels(panel)['rest'] == ('12,0 l · reicht', 'ok') and labels(panel)['note'] == 'eine Runde mehr durch den Führenden eingerechnet'
+    assert labels(panel)['rest'] == ('12,0 l · reicht', 'good') and labels(panel)['note'] == 'eine Runde mehr durch den Führenden eingerechnet'
     panel.update_snapshot({'fuel_plan': leader_advice(race(40), upto=450)})
-    assert labels(panel)['rest'] == ('14,0 l · reicht', 'ok') and labels(panel)['note'] == ''
+    assert labels(panel)['rest'] == ('14,0 l · reicht', 'good') and labels(panel)['note'] == ''
     # 22 l less and no filling up: the lap comes after the word on the rules and on the time of a stop.
     data = race(60)
     data['FuelLevel'] = data['FuelLevel'] - np.float32(22)
@@ -102,7 +102,7 @@ def test_the_panel_shows_why_there_is_no_plan(app, store):
     panel = FuelPanel(store=store())
     advisor = fed(recording(), upto=1100)
     panel.update_snapshot({'fuel_plan': advisor.advice(110.0, 30.0, 0.0, True)})
-    assert labels(panel)['rest'] == ('14,0 l · reicht', 'ok')
+    assert labels(panel)['rest'] == ('14,0 l · reicht', 'good')
     # Old data wipe the plan that was shown.
     panel.update_snapshot({'fuel_plan': advisor.advice(120.0, 30.0, 0.0, True)})
     assert labels(panel) == EMPTY | {'note': 'Daten veraltet'}
@@ -229,12 +229,12 @@ def test_the_new_panel_shows_nothing_and_has_its_places(app, store):
     from PySide6.QtWidgets import QDoubleSpinBox
     from gui.fuel_panel import FuelPanel
     panel = FuelPanel(store=store())
-    assert panel.objectName() == 'FuelPanel'
+    assert panel.objectName() == 'card'
     assert labels(panel) == EMPTY | {'note': ''}
     # Two columns, the stop across both; the settings below.
     grid = panel.layout()
-    places = {'lap': (0, 0, 'STAND'), 'range': (0, 1, 'REICHWEITE'), 'rest': (2, 0, 'REST IM ZIEL'),
-              'extra': (2, 1, '+1 RUNDE'), 'stop': (4, 0, 'STOPP')}
+    places = {'lap': (0, 0, 'Stand'), 'range': (0, 1, 'Reichweite'), 'rest': (2, 0, 'Rest im Ziel'),
+              'extra': (2, 1, 'Mit einer Runde mehr'), 'stop': (4, 0, 'Stopp')}
     for key, (row, column, caption) in places.items():
         assert grid.itemAtPosition(row, column).widget().text() == caption
         assert grid.itemAtPosition(row + 1, column).widget() is panel.values[key]
@@ -256,7 +256,10 @@ def test_the_new_panel_shows_nothing_and_has_its_places(app, store):
 def test_the_colours_follow_the_levels(app, store):
     from PySide6.QtGui import QPalette
     from gui.fuel_panel import FuelPanel
+    from gui.style import QSS
+    from telemetry.theme import GAIN, INK, LOSS, WARN
     panel = FuelPanel(store=store())
+    panel.setStyleSheet(QSS)  # the app sets it for all windows
     panel.show()
     app.processEvents()
     colour = lambda key: panel.values[key].palette().color(QPalette.WindowText).name()
@@ -264,12 +267,12 @@ def test_the_colours_follow_the_levels(app, store):
                                       'plan': plan_of('reicht', 10.0, 14.0, stops=0),
                                       'extra': {'rest': -1.0, 'state': 'fehlt'}}
     panel.update_snapshot({'fuel_plan': advice})
-    assert [colour(k) for k in ('lap', 'rest', 'extra', 'stop')] == ['#8190a3', '#c0f55b', '#ff6b6b', '#c0f55b']
+    assert [colour(k) for k in ('lap', 'rest', 'extra', 'stop')] == [INK, GAIN, LOSS, GAIN]
     advice['plan'] = plan_of('Reserve', 10.0, 1.0, stops=1, add=2.0)
     panel.update_snapshot({'fuel_plan': advice})
-    assert [colour(k) for k in ('rest', 'stop')] == ['#f5d06a', '#f5d06a']
+    assert [colour(k) for k in ('rest', 'stop')] == [WARN, WARN]
     panel.update_snapshot({})
-    assert [colour(k) for k in panel.values] == ['#8190a3'] * 5
+    assert [colour(k) for k in panel.values] == [INK] * 5
 
 
 def test_the_stored_settings_have_a_fixed_format(app, store):
@@ -327,7 +330,7 @@ def test_the_panel_takes_only_the_room_it_needs_in_the_live_tab(app, store, monk
     view.on_snapshot(dict(connected=True, on_track=True, fuel_plan=None))
     view.show()
     heights = []
-    for height in (720, 1000):
+    for height in (900, 1180):  # as wide as before, so the writing keeps its size
         view.resize(1280, height)
         app.processEvents()
         heights.append(view.fuel_panel.height())

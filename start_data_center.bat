@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-title Telemetry 2.0 - Data Center
+title Telemetry 2.0
 
 rem Python aus dem PATH nehmen, sonst den py-Launcher
 set "PY=python"

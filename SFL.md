@@ -1,6 +1,6 @@
 # SFL-Simulation für Hockenheim GP
 
-Im Data Center eine abgeschlossene SFL-IBT auf Hockenheim GP mit einer gültigen Runde auswählen und **SFL simulieren** drücken. Das Programm erzeugt eine lokale, eigenständige HTML-Datei in `race_logs/simulations`. Die Simulation startet auch mit `python -m telemetry.sfl_report ziel.ibt auswertung.html`. Die Ausgabedatei muss neu sein. Die Referenzdateien müssen im gleichen Ordner mit den ursprünglichen iRacing-Dateinamen liegen.
+Unter Aufzeichnungen eine abgeschlossene SFL-IBT auf Hockenheim GP mit einer gültigen Runde auswählen und **SFL simulieren** drücken. Das Programm erzeugt eine lokale, eigenständige HTML-Datei in `race_logs/simulations`. Die Simulation startet auch mit `python -m telemetry.sfl_report ziel.ibt auswertung.html`. Die Ausgabedatei muss neu sein. Die Referenzdateien müssen im gleichen Ordner mit den ursprünglichen iRacing-Dateinamen liegen.
 
 ## Versuchsaufbau
 

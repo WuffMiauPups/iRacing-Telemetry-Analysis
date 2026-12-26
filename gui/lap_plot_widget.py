@@ -14,16 +14,11 @@ fills each graph instead of staying squashed at its full-lap scale.
 import os
 
 import numpy as np
-import matplotlib
-matplotlib.use('QtAgg')
-import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
-from matplotlib.backends.backend_qtagg import NavigationToolbar2QT as NavigationToolbar
 
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QComboBox, QPushButton, QLabel,
-    QRubberBand,
+    QWidget, QVBoxLayout, QHBoxLayout, QComboBox, QPushButton, QRubberBand,
 )
 from PySide6.QtCore import Signal, Qt, QRect, QPoint
 
@@ -36,13 +31,13 @@ from telemetry.lap_data import (
     find_best_lap,
     get_lap_times,
 )
-from gui.chart_style import caption, position_times
+from gui.chart_style import Toolbar, caption, position_times
+from gui.style import dec, icon, text
+from telemetry import theme
 from telemetry.variance_analysis import detect_brake_zones
 
 
-BEST_COLOR = '#c0f55b'
-BG_FIG = '#10161e'
-BG_AX = '#151d27'
+BEST_COLOR = theme.B
 
 # Points per lap and channel. At 60 Hz a lap has roughly 6000 samples; this
 # keeps about one point per metre without making zooming sluggish.
@@ -57,8 +52,8 @@ ZONE_LEAD = 1.5           # % of lap shown before a braking point
 ZONE_TAIL = 1.0           # % of lap shown after the corner exit
 
 FULL_LAP_LABEL = 'Ganze Runde'
-ZOOM_HINT = ('Mausrad: zoomen  ·  Ziehen: Bereich wählen  ·  '
-             'Rechts ziehen: verschieben  ·  Doppelklick: ganze Runde')
+ZOOM_HINT = ('Mausrad zoomt, Ziehen wählt einen Bereich, Rechtsziehen verschiebt, '
+             'Doppelklick zeigt die ganze Runde')
 
 
 class LapPlotWidget(QWidget):
@@ -67,45 +62,42 @@ class LapPlotWidget(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.figure = Figure()
+        self.canvas = FigureCanvas(self.figure)
+        self.toolbar = Toolbar(self.canvas, self)
+        theme.message(self.figure, "Runden vergleichen", "Wähle links eine Aufzeichnung mit Runden.")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
         # Zoom bar: jump straight to a braking zone, or step through them.
         bar = QHBoxLayout()
-        bar.setContentsMargins(6, 4, 6, 0)
-        bar.addWidget(QLabel('Zoom:'))
+        bar.setContentsMargins(14, 12, 10, 0)
         self.zone_combo = QComboBox()
         self.zone_combo.addItem(FULL_LAP_LABEL)
         self.zone_combo.setMinimumWidth(190)
         self.zone_combo.currentIndexChanged.connect(self._on_zone_selected)
         bar.addWidget(self.zone_combo)
-        self.prev_btn = QPushButton('◀')
+        self.prev_btn = QPushButton(icon('back'), '')
         self.prev_btn.setToolTip('Vorherige Bremszone')
-        self.prev_btn.setFixedWidth(34)
+        self.prev_btn.setFixedWidth(38)
         self.prev_btn.clicked.connect(lambda: self.step_zone(-1))
         bar.addWidget(self.prev_btn)
-        self.next_btn = QPushButton('▶')
+        self.next_btn = QPushButton(icon('next'), '')
         self.next_btn.setToolTip('Nächste Bremszone')
-        self.next_btn.setFixedWidth(34)
+        self.next_btn.setFixedWidth(38)
         self.next_btn.clicked.connect(lambda: self.step_zone(+1))
         bar.addWidget(self.next_btn)
         self.reset_btn = QPushButton(FULL_LAP_LABEL)
         self.reset_btn.clicked.connect(self.reset_zoom)
         bar.addWidget(self.reset_btn)
-        hint = QLabel(ZOOM_HINT)
-        hint.setStyleSheet('color: #a2b1c4; font-size: 11px;')
+        hint = text(ZOOM_HINT, 'muted')
         self.zone_combo.setToolTip(ZOOM_HINT)
         hint.setWordWrap(True)
         hint.setMinimumWidth(60)
+        bar.addSpacing(6)
         bar.addWidget(hint, 1)
+        bar.addWidget(self.toolbar)
         layout.addLayout(bar)
-
-        self.figure = Figure(facecolor=BG_FIG)
-        self.figure.text(.5,.53,"Runden vergleichen",ha="center",color="#eef3fa",fontsize=17,weight="bold")
-        self.figure.text(.5,.46,"Wähle links eine Aufzeichnung mit Runden.",ha="center",color="#9cabbc",fontsize=11)
-        self.canvas = FigureCanvas(self.figure)
-        self.toolbar = NavigationToolbar(self.canvas, self)
-        layout.addWidget(self.toolbar)
         layout.addWidget(self.canvas, 1)
 
         # Drag-selection overlay. A Qt rubber band costs nothing to move,
@@ -146,7 +138,7 @@ class LapPlotWidget(QWidget):
         return self.load_laps(valid,get_lap_times(session_dir),labels=lap_labels(valid,lap_meta))
 
     def clear_laps(self,message=""):
-        self.figure.clear()
+        theme.message(self.figure, message)
         self._legend = None
         self._legend_to_lap.clear()
         self._axes.clear()
@@ -154,15 +146,13 @@ class LapPlotWidget(QWidget):
         self._plot_data.clear()
         self._lines_by_lap.clear()
         self._set_zones(None)
-        if message:
-            self.figure.text(.5,.5,message,ha="center",color="#b4c1d1")
         self.canvas.draw_idle()
 
     def load_laps(self,valid,lap_times,skipped=None,labels=None):
         self.clear_laps()
         self.labels = labels or {n:f"R{n}" for n in valid}
         if not valid:
-            self.figure.text(.5,.5,"Keine darstellbaren Fahrdaten",ha="center",color="#b4c1d1")
+            theme.message(self.figure, "Keine darstellbaren Fahrdaten")
             self.canvas.draw_idle()
             return None
 
@@ -282,7 +272,7 @@ class LapPlotWidget(QWidget):
         self.zone_combo.clear()
         self.zone_combo.addItem(FULL_LAP_LABEL)
         for i, (_, _, start) in enumerate(self._zones):
-            self.zone_combo.addItem(f'Bremszone {i + 1}  ·  {start:.1f} %')
+            self.zone_combo.addItem(f"Bremszone {i + 1}, bei {dec(start, '.1f')} %")
         self.zone_combo.blockSignals(False)
         has_zones = bool(self._zones)
         self.prev_btn.setEnabled(has_zones)
@@ -413,15 +403,7 @@ class LapPlotWidget(QWidget):
 
     # ------------------------------------------------------------------
     def _assign_colors(self, lap_nums, best_lap):
-        cmap = plt.cm.coolwarm
-        n = len(lap_nums)
-        out = {}
-        for i, lap in enumerate(lap_nums):
-            if lap == best_lap:
-                out[lap] = BEST_COLOR
-            else:
-                out[lap] = cmap(i / max(n - 1, 1))
-        return out
+        return dict(zip(lap_nums, theme.laps(len(lap_nums)))) | {best_lap: BEST_COLOR}
 
     def _render(self, laps_data, lap_nums, lap_times, best_lap, colors):
         self.figure.clear()
@@ -459,9 +441,9 @@ class LapPlotWidget(QWidget):
                     pcts, vals,
                     color=colors[lap],
                     linewidth=1.65 if is_best else 1.0,
-                    alpha=1.0 if is_best else 0.55,
+                    alpha=1.0 if is_best else 0.75,
                     zorder=10 if is_best else 2,
-                    label=self._lap_label(self.labels[lap], lap_times.get(lap), is_best),
+                    label=theme.lap(self.labels[lap], lap_times.get(lap), *['beste Runde'] * is_best),
                 )
                 self._register_line(ax, lap, line, pcts, vals)
 
@@ -474,9 +456,8 @@ class LapPlotWidget(QWidget):
             # Legend on the first subplot only.
             if idx == 0 and len(lap_nums)<=3:
                 leg = ax.legend(
-                    loc='upper right', fontsize=7,
-                    ncol=min(len(lap_nums), 5),
-                    facecolor=BG_FIG, edgecolor='#344252', labelcolor='white',
+                    loc='upper right', fontsize=8, ncol=len(lap_nums),
+                    facecolor=theme.PANEL, edgecolor='none', labelcolor=theme.TEXT,
                 )
                 if leg is not None:
                     self._legend = leg
@@ -491,8 +472,8 @@ class LapPlotWidget(QWidget):
         delta_ax = self.figure.add_subplot(gs[n - 1, 0], sharex=first_ax)
         self._style_axes(delta_ax)
         caption(delta_ax,"Δ Bestzeit","s")
-        delta_ax.set_xlabel('Streckenposition [%]', color='white', fontsize=10)
-        delta_ax.axhline(0, color=BEST_COLOR, linewidth=1.5, linestyle='--', alpha=0.7)
+        delta_ax.set_xlabel('Position auf der Strecke in %', color=theme.MUTED, fontsize=9)
+        delta_ax.axhline(0, color=BEST_COLOR, linewidth=1.65)
         self._axes['_delta'] = delta_ax
 
         self._render_delta(delta_ax, laps_data, lap_nums, lap_times, best_lap, colors)
@@ -514,7 +495,7 @@ class LapPlotWidget(QWidget):
         """Number the braking zones along the top of the brake channel."""
         for i, (_, _, start) in enumerate(self._zones):
             ax.text(start, 0.97, f'B{i + 1}', transform=ax.get_xaxis_transform(),
-                    color='#aaaaaa', fontsize=7, ha='left', va='top',
+                    color=theme.MUTED, fontsize=7.5, ha='left', va='top',
                     clip_on=True, zorder=20)
 
     def _render_delta(self, ax, laps_data, lap_nums, lap_times, best_lap, colors):
@@ -529,8 +510,8 @@ class LapPlotWidget(QWidget):
         grid = np.linspace(X_FULL[0], X_FULL[1], PLOT_POINTS)
         best_time = self._time_on_grid(laps_data[best_lap], lap_times.get(best_lap), grid)
         if best_time is None:
-            ax.text(0.5, 0.5, 'Keine Zeitdaten für die Bestrunde',
-                    color='#a2b1c4', ha='center', va='center',
+            ax.text(0.5, 0.5, 'Keine Zeitdaten für die beste Runde',
+                    color=theme.MUTED, ha='center', va='center',
                     transform=ax.transAxes, fontsize=9)
             return
 
@@ -546,29 +527,12 @@ class LapPlotWidget(QWidget):
             line, = ax.plot(
                 grid, delta,
                 color=colors[lap], linewidth=1.0, alpha=0.8,
-                label=self._lap_label(self.labels[lap], lap_times.get(lap), False),
+                label=theme.lap(self.labels[lap], lap_times.get(lap)),
             )
             self._register_line(ax, lap, line, grid, delta)
 
     _time_on_grid = staticmethod(position_times)
-
-    @staticmethod
-    def _style_axes(ax):
-        ax.set_facecolor(BG_AX)
-        ax.tick_params(colors='white', labelsize=8)
-        ax.grid(True, alpha=0.15, color='white')
-        for spine in ax.spines.values():
-            spine.set_color('#344252')
-
-    @staticmethod
-    def _lap_label(label, lt, is_best):
-        if lt:
-            mins = int(lt // 60)
-            secs = lt % 60
-            label += f' ({mins}:{secs:05.2f})'
-        if is_best:
-            label += ' BEST'
-        return label
+    _style_axes = staticmethod(theme.axes)
 
     def _on_pick(self, event):
         lap = self._legend_to_lap.get(event.artist)

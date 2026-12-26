@@ -81,12 +81,12 @@ def test_zeitformat():
 # --- Dateien einlesen ---
 
 def ergebnis(ordner, sub, saison=(2027, 1), klasse=(2708, "Ferrari 296 GT3"), wetter=None, zeiten=(100.0,), ir=1500,
-             strecke="Monza"):
-    zeile = lambda i, t, **mehr: dict(cust_id=sub * 100 + i, oldi_rating=ir, car_class_id=klasse[0], car_name=klasse[1],
+             strecke="Monza", nummern=(None, None), tag="2026-12-22"):
+    zeile = lambda i, t, **mehr: dict(cust_id=sub * 100 + i, oldi_rating=ir, car_class_id=klasse[0], car_name=klasse[1], car_id=nummern[1],
                                       best_qual_lap_time=-1, best_lap_time=round(t * 10000),
                                       finish_position_in_class=i, display_name="Geheim", **mehr)
-    d = dict(subsession_id=sub, season_year=saison[0], season_quarter=saison[1], start_time="2026-12-22T10:00:00Z",
-             series_name="Serie", track=dict(track_name=strecke, config_name="Grand Prix"),
+    d = dict(subsession_id=sub, season_year=saison[0], season_quarter=saison[1], start_time=f"{tag}T10:00:00Z",
+             series_name="Serie", track=dict(track_name=strecke, config_name="Grand Prix", track_id=nummern[0]),
              session_results=[
                  dict(simsession_name="QUALIFY", weather_result=dict(avg_temp=99),
                       results=[dict(zeile(i, t), best_qual_lap_time=round(t * 10000) - 5000) for i, t in enumerate(zeiten)]),
@@ -208,3 +208,28 @@ def test_keine_namen_im_speicher(tmp_path):
     ergebnis(tmp_path, 1)
     sz.einlesen(tmp_path)
     assert b"Geheim" not in b"".join(p.read_bytes() for p in (tmp_path / "_stufen").iterdir())
+
+
+def test_nummern_zum_finden_eigener_fahrten(tmp_path):
+    assert sz.nummern(tmp_path) == ({}, {}, {})
+    ergebnis(tmp_path, 1, nummern=(239, 169), tag="2026-12-22")
+    ergebnis(tmp_path, 2, nummern=(239, 169), tag="2026-12-16")
+    ergebnis(tmp_path, 3, nummern=(14, 163), strecke="Spa", klasse=(1, "SFL"), saison=(2026, 4), tag="2026-10-01")
+    ergebnis(tmp_path, 4, strecke="Ohne Nummer")
+    sz.einlesen(tmp_path)
+    strecken, autos, saisons = sz.nummern(tmp_path)
+    assert strecken == {("Monza", "Grand Prix"): 239, ("Spa", "Grand Prix"): 14}
+    assert autos == {"Ferrari 296 GT3": 169, "SFL": 163}
+    assert saisons == {"2027 S1": "2026-12-16", "2026 S4": "2026-10-01"}
+
+
+def test_nummern_werden_fuer_frueher_eingelesenes_nachgetragen(tmp_path):
+    ergebnis(tmp_path, 1, nummern=(239, 169))
+    sz.einlesen(tmp_path)
+    db = sqlite3.connect(sz.speicher(tmp_path))
+    with db:
+        db.execute("DELETE FROM nummern")
+    db.close()
+    assert sz.nummern(tmp_path)[0] == {}
+    sz.einlesen(tmp_path)
+    assert sz.nummern(tmp_path)[:2] == ({("Monza", "Grand Prix"): 239}, {"Ferrari 296 GT3": 169})

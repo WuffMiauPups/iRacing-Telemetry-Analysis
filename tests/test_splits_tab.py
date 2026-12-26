@@ -1,4 +1,5 @@
 """The tab with the lap times of the five driver levels, fed with made-up races."""
+import json
 import os
 import re
 import sys
@@ -9,7 +10,7 @@ import pytest
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 pytest.importorskip('PySide6')
 
-from PySide6.QtCore import QEventLoop, QPoint, QProcess, Qt, QTimer
+from PySide6.QtCore import QEventLoop, QObject, QPoint, QProcess, Qt, QTimer, Signal
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMainWindow, QTabWidget, QWidget
@@ -17,6 +18,9 @@ from PySide6.QtWidgets import QApplication, QMainWindow, QTabWidget, QWidget
 import stufenzeiten as sz
 from gui import splits_tab
 from gui.style import Shell
+from telemetry.garage import connect
+from telemetry.names import Names
+from telemetry.theme import MUTED, YOU
 from tests.test_stufenzeiten import ergebnis
 
 FIVE = (100.0, 101.0, 102.0, 103.0, 104.0)
@@ -46,9 +50,11 @@ def wait(tab):
 def opened(app):
     tabs = []
 
-    def open_tab(folder):
+    def open_tab(folder, garage=None):
         tab = splits_tab.SplitsTab(folder)
         tabs.append(tab)
+        if garage:
+            tab.bind_catalogue(garage)
         tab.resize(1450, 850)
         tab.show()
         wait(tab)
@@ -61,7 +67,7 @@ def opened(app):
 
 
 def rows(tab):
-    return [[tab.overview.index(i, j).data() for j in range(2, tab.overview.columnCount())] for i in range(tab.overview.rowCount())]
+    return [[tab.overview.index(i, j).data() for j in range(3, tab.overview.columnCount())] for i in range(tab.overview.rowCount())]
 
 
 def click(header, section):
@@ -120,7 +126,7 @@ def test_times_are_sorted_by_length_not_by_spelling(opened, tmp_path):
         ergebnis(tmp_path, sub, strecke=track, zeiten=(time,) * 5)
     tab = opened(tmp_path)
     assert tracks(tab) == ['Fast lang', 'Kurz', 'Lang', 'Mittel']
-    click(tab.list.horizontalHeader(), 3)
+    click(tab.list.horizontalHeader(), 4)
     assert tracks(tab) == ['Kurz', 'Mittel', 'Fast lang', 'Lang']
 
 
@@ -131,7 +137,7 @@ def test_sorting_starts_at_the_top_and_leaves_gaps_at_the_end(opened, tmp_path):
     tab.list.selectRow(30)
     assert tab.title.text().startswith('GT3   /   Strecke 31')
     for first in 'Strecke 04', 'Strecke 40':  # the second click turns the order around
-        click(tab.list.horizontalHeader(), 3)
+        click(tab.list.horizontalHeader(), 4)
         assert tab.list.rowAt(0) == 0 and tracks(tab)[0] == first
         assert sorted(tracks(tab)[-3:]) == ['Strecke 01', 'Strecke 02', 'Strecke 03']
         assert tab.overview.rows[tab.list.currentIndex().row()]['kombi'][1] == 'Strecke 31'
@@ -166,7 +172,7 @@ def test_seasons_side_by_side_and_together(opened, tmp_path):
     ergebnis(tmp_path, 2, zeiten=(103.0,) * 5, saison=(2026, 3))
     tab = opened(tmp_path)
     assert rows(tab)[0][1] == '1:40,000' and tab.about.text().startswith('Saison 2027 S1')
-    assert [(tab.seasons.item(i, 0).text(), tab.seasons.item(i, 2).text()) for i in range(3)] == [
+    assert [(tab.seasons.item(i, 0).text(), tab.seasons.item(i, 3).text()) for i in range(3)] == [
         ('2027 S1', '1:40,000'), ('2026 S3', '1:43,000'), ('alle Saisons', '1:41,500')]
     tab.pick_season(1, 0)
     assert tab.about.text().startswith('Saison 2026 S3') and tab.numbers.item(1, 2).text() == '1:43,000'
@@ -234,3 +240,116 @@ def test_the_app_knows_an_icon_for_every_tab(app):
     for name in names:
         tabs.addTab(QWidget(), name)
     assert len(Shell(window, tabs, offline=True).nav) == len(names)
+
+
+class Garage(QObject):
+    """A catalogue of recordings with the driver's own laps in it."""
+    index_ready = Signal()
+
+    def __init__(self, folder):
+        super().__init__()
+        self.db = connect(folder / 'catalogue.sqlite3')
+        self.names = Names(self.db)
+
+    def drive(self, date, kind, *laps, car=163, track=525):
+        path = f'{date} {kind} {car} {track}'
+        with self.db:
+            self.db.execute("INSERT INTO files (path, stamp, kind, date, track, error) VALUES (?,'1','IBT',?,'ring','')",
+                            (path, f'{date} 10-00-00'))
+            self.db.execute("INSERT INTO own_laps VALUES (?,'1',?,?,?,?)",
+                            (path, car, track, path, json.dumps([[0, kind, time, 1] for time in laps])))
+
+
+@pytest.fixture
+def garage(tmp_path):
+    garage = Garage(tmp_path)
+    yield garage
+    garage.db.close()
+
+
+OWN = dict(nummern=(525, 163))
+LEVELS = [dict(zeit=t, n=n) for t, n in ((105.0, 9), (103.0, 9), (102.0, 9), (101.0, 2), (100.0, 9))]
+
+
+@pytest.mark.parametrize('time, level, text', [
+    (106.0, None, '1,000 s bis Anfänger'), (105.0, 0, 'Niveau Anfänger\n2,000 s bis Average'),
+    (102.5, 1, 'Niveau Average\n0,500 s bis Fortgeschritten'),
+    # Two drivers are too few to say what Elite is, so the way leads to Alien.
+    (100.5, 2, 'Niveau Fortgeschritten\n0,500 s bis Alien'), (99.0, 4, 'schneller als ein typischer Alien')])
+def test_where_the_own_time_stands(time, level, text):
+    assert splits_tab.standing(time, LEVELS)[0] == level and splits_tab.verdict(time, LEVELS) == text
+
+
+def test_without_levels_nothing_is_said():
+    assert splits_tab.verdict(100.0, [dict(zeit=None, n=0)] * 5) == ''
+
+
+def tiles(tab):
+    return [[part.text() for part in tile] for tile in tab.own.tiles]
+
+
+def test_the_own_times_stand_beside_the_levels(opened, tmp_path, garage):
+    ergebnis(tmp_path, 1, zeiten=FIVE, **OWN)
+    ergebnis(tmp_path, 2, zeiten=(98.0,) * 5, ir=6000, **OWN)
+    garage.drive('2026-12-22', 'race', 101.0, 101.5, 102.5)
+    garage.drive('2026-12-23', 'quali', 101.25)
+    garage.drive('2026-12-24', 'other', 100.5)
+    garage.drive('2026-12-24', 'race', 90.0, car=1)  # neither this car nor this track
+    garage.drive('2026-12-24', 'race', 90.0, track=1)
+    tab = opened(tmp_path, garage)
+    row, = tab.overview.rows
+    cell = tab.overview.index(0, splits_tab.OWN)
+    # A typical Average takes 102 s, an Alien 98 s.
+    assert (cell.data(), row['level']) == ('1:41,000', 1) and cell.data(Qt.ForegroundRole).name() == YOU
+    assert 'Orange hinterlegt' in tab.found.text() and 'Grau' not in tab.found.text()
+    assert tab.chart.own['zeit'] == 101.0
+    assert tiles(tab) == [['1:40,500', 'Training, 24.12.26', ''],
+                          ['1:41,250', '1 Quali, 2027 S1', 'Niveau Average\n3,750 s bis Alien'],
+                          ['1:41,500', '1 Rennen, 2027 S1', '']]  # no lap charts, so no pace of others
+    numbers = [tab.numbers.item(5, i).text() for i in range(5)]
+    assert numbers == ['Du', '1:41,250', '1:41,000', '1:41,500', '—'] and tab.seasons.item(0, 1).text() == '1:41,000'
+    assert [chart for chart in tab.chart.describe(1).splitlines() if 'Du bist' in chart] == [
+        'Du bist 1,000 s schneller als typisch']
+    tab.grab()
+
+
+def test_a_time_of_another_season_is_shown_but_not_as_this_one(opened, tmp_path, garage):
+    ergebnis(tmp_path, 1, zeiten=FIVE, **OWN)
+    ergebnis(tmp_path, 2, zeiten=FIVE, saison=(2026, 4), tag='2026-09-20', **OWN)
+    garage.drive('2026-10-01', 'race', 101.0)
+    tab = opened(tmp_path, garage)
+    cell = tab.overview.index(0, splits_tab.OWN)
+    assert cell.data() == '1:41,000' and cell.data(Qt.ForegroundRole).name() == MUTED
+    assert cell.data(Qt.ToolTipRole) == '1 Rennen, alle Saisons' and 'Grau: aus einer anderen Saison' in tab.found.text()
+    assert [tab.seasons.item(i, 1).text() for i in range(3)] == ['—', '1:41,000', '1:41,000']
+    tab.pick_season(1, 0)
+    assert tab.about.text().startswith('Saison 2026 S4') and tab.chart.own['here']
+    # Long before the first results: it belongs to no season, but counts for all together.
+    garage.drive('2025-01-01', 'race', 100.0)
+    garage.index_ready.emit()
+    assert tab.mine[tab.current][sz.ALLE]['rekord']['zeit'] == 100.0
+    assert tab.mine[tab.current]['2026 S4']['rekord']['zeit'] == 101.0
+
+
+def test_only_tracks_with_an_own_time(opened, tmp_path, garage):
+    ergebnis(tmp_path, 1, **OWN)
+    ergebnis(tmp_path, 2, strecke='Spa', nummern=(14, 163))
+    garage.drive('2026-12-22', 'race', 100.0)
+    tab = opened(tmp_path, garage)
+    assert tracks(tab) == ['Monza', 'Spa'] and not tab.own.isHidden()
+    tab.list.selectRow(1)
+    assert tab.own.isHidden() and tab.chart.own is None and tab.numbers.rowCount() == 5
+    tab.driven.setChecked(True)
+    assert tracks(tab) == ['Monza']
+
+
+def test_new_own_times_wait_until_the_tab_is_open(opened, tmp_path, garage):
+    ergebnis(tmp_path, 1, **OWN)
+    tab = opened(tmp_path, garage)
+    assert tab.mine == {} and tab.overview.index(0, splits_tab.OWN).data() == '—'
+    tab.hide()
+    garage.drive('2026-12-22', 'race', 100.0)
+    garage.index_ready.emit()
+    assert tab.mine == {}
+    tab.show()
+    assert tab.overview.index(0, splits_tab.OWN).data() == '1:40,000'

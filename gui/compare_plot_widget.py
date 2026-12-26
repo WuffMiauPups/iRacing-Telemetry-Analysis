@@ -1,5 +1,5 @@
 """ComparePlotWidget — overlay two laps from two sessions on one matplotlib
-figure. Cyan = A, orange = B. One row per telemetry channel plus a bottom
+figure. Blue = A, orange = B. One row per telemetry channel plus a bottom
 delta panel showing `B - A` time delta (from the recorded lap clock), so the user
 sees where B gained or lost time relative to A.
 
@@ -11,19 +11,17 @@ import numpy as np
 
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
-from matplotlib.backends.backend_qtagg import NavigationToolbar2QT as NavigationToolbar
 
-from PySide6.QtWidgets import QWidget, QVBoxLayout
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QVBoxLayout, QWidget
 
-from gui.chart_style import caption, position_times
+from gui.chart_style import Toolbar, caption, position_times
+from telemetry import theme
 from telemetry.lap_data import CHANNELS, resample_lap
 
 
-COLOR_A = '#63dccc'     # cyan
-COLOR_B = '#ffac75'     # orange
-COLOR_ZERO = '#c0f55b'  # delta = 0 reference line (matches app-wide "best" green)
-BG_FIG = '#10161e'
-BG_AX = '#151d27'
+COLOR_A, COLOR_B = theme.A, theme.B
+CHOOSE = "Zwei Fahrten vergleichen", "Wähle oben eine Fahrt für A und eine für B."
 
 
 # Channels to overlay, in plot order. We deliberately drop
@@ -37,17 +35,17 @@ class ComparePlotWidget(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
-        self.figure = Figure(facecolor=BG_FIG)
+        self.figure = Figure()
         self.canvas = FigureCanvas(self.figure)
-        self.toolbar = NavigationToolbar(self.canvas, self)
-        layout.addWidget(self.toolbar)
+        self.toolbar = Toolbar(self.canvas, self)
+        layout.addWidget(self.toolbar, 0, Qt.AlignRight)
         layout.addWidget(self.canvas, 1)
 
-        self._show_placeholder("Zwei Sessions und Runden wählen …")
+        self._show_placeholder(*CHOOSE)
 
     # ------------------------------------------------------------------
     def clear(self):
-        self._show_placeholder("Zwei Sessions und Runden wählen …")
+        self._show_placeholder(*CHOOSE)
 
     def show_message(self, text):
         self._show_placeholder(text)
@@ -59,7 +57,7 @@ class ComparePlotWidget(QWidget):
         If either lap is missing, clears the figure with a message.
         """
         if a is None or b is None or lap_a is None or lap_b is None:
-            self._show_placeholder("Zwei Sessions und Runden wählen …")
+            self._show_placeholder(*CHOOSE)
             return
         if lap_a not in a.laps or lap_b not in b.laps:
             self._show_placeholder("Runde nicht gefunden.")
@@ -69,10 +67,10 @@ class ComparePlotWidget(QWidget):
         b_ticks = b.laps[lap_b]
 
         self.figure.clear()
-        self.figure.patch.set_facecolor(BG_FIG)
+        theme.figure(self.figure)
 
         n = len(_COMPARE_CHANNELS) + 1          # + delta panel
-        gs = self.figure.add_gridspec(n, 1, hspace=.24,left=.165,right=.985,top=.975,bottom=.115)
+        gs = self.figure.add_gridspec(n, 1, hspace=.24,left=.145,right=.985,top=.985,bottom=.105)
 
         first_ax = None
         for idx, (col, name, unit, inv) in enumerate(_COMPARE_CHANNELS):
@@ -85,11 +83,9 @@ class ComparePlotWidget(QWidget):
             b_pcts, b_vals = resample_lap(b_ticks, col)
 
             if a_pcts is not None:
-                ax.plot(a_pcts, a_vals, color=COLOR_A, linewidth=1.6,
-                        alpha=0.95, label=f'A · {a.labels[lap_a]}')
+                ax.plot(a_pcts, a_vals, color=COLOR_A, linewidth=1.5, label=f'A · {a.labels[lap_a]}')
             if b_pcts is not None:
-                ax.plot(b_pcts, b_vals, color=COLOR_B, linewidth=1.6,
-                        alpha=0.95, label=f'B · {b.labels[lap_b]}')
+                ax.plot(b_pcts, b_vals, color=COLOR_B, linewidth=1.5, label=f'B · {b.labels[lap_b]}')
 
             if inv:
                 ax.invert_yaxis()
@@ -101,9 +97,8 @@ class ComparePlotWidget(QWidget):
         delta_ax = self.figure.add_subplot(gs[n - 1, 0], sharex=first_ax)
         self._style_axes(delta_ax)
         caption(delta_ax,"Δ B − A","s")
-        delta_ax.set_xlabel('Streckenposition [%]', color='white', fontsize=10)
-        delta_ax.axhline(0, color=COLOR_ZERO, linewidth=1.2,
-                         linestyle='--', alpha=0.7)
+        delta_ax.set_xlabel('Position auf der Strecke in %', color=theme.MUTED, fontsize=9)
+        delta_ax.axhline(0, color=theme.MUTED, linewidth=1)
         self._render_delta_panel(delta_ax, a_ticks, b_ticks, a.lap_times.get(lap_a),b.lap_times.get(lap_b))
         self.canvas.draw_idle()
 
@@ -114,34 +109,19 @@ class ComparePlotWidget(QWidget):
         b_time = position_times(b_ticks,time_b,a_pcts)
         if a_time is None or b_time is None or not np.isfinite(a_time-b_time).any():
             ax.text(.5,.5,"Keine vergleichbaren Zeitdaten",transform=ax.transAxes,
-                    ha="center",va="center",color="#a2b1c4")
+                    ha="center",va="center",color=theme.MUTED)
             return
         delta = b_time-a_time
 
         # Fill above zero red (B slower), below zero green (B faster).
         ax.fill_between(a_pcts, delta, 0, where=(delta >= 0),
-                        color='#ff816f', alpha=0.3, interpolate=True)
+                        color=theme.LOSS, alpha=0.35, interpolate=True)
         ax.fill_between(a_pcts, delta, 0, where=(delta < 0),
-                        color=COLOR_ZERO, alpha=0.3, interpolate=True)
-        ax.plot(a_pcts, delta, color='white', linewidth=1.0, alpha=0.8)
+                        color=theme.GAIN, alpha=0.35, interpolate=True)
+        ax.plot(a_pcts, delta, color=theme.INK, linewidth=1.1)
 
-    @staticmethod
-    def _style_axes(ax):
-        ax.set_facecolor(BG_AX)
-        ax.tick_params(colors='white', labelsize=8)
-        ax.grid(True, alpha=0.15, color='white')
-        for spine in ax.spines.values():
-            spine.set_color('#344252')
+    _style_axes = staticmethod(theme.axes)
 
-    def _show_placeholder(self, text):
-        self.figure.clear()
-        self.figure.patch.set_facecolor(BG_FIG)
-        ax = self.figure.add_subplot(111)
-        ax.set_facecolor(BG_AX)
-        ax.text(0.5, 0.5, text, color='#a2b1c4', ha='center', va='center',
-                transform=ax.transAxes, fontsize=13)
-        ax.set_xticks([])
-        ax.set_yticks([])
-        for spine in ax.spines.values():
-            spine.set_color('#344252')
+    def _show_placeholder(self, title, line=""):
+        theme.message(self.figure, title, line)
         self.canvas.draw_idle()

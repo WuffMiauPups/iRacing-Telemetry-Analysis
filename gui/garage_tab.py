@@ -1,4 +1,4 @@
-"""V2 Data Center: searchable source files, session notes and paired laps."""
+"""Recordings page: searchable source files, session notes and paired laps."""
 import csv
 import json
 import os
@@ -8,7 +8,7 @@ import numpy as np
 from pathlib import Path
 
 from PySide6.QtCore import Qt,QProcess,QThread,Signal,QTimer,QStandardPaths,QSettings
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QTableWidget,
     QTableWidgetItem,QLabel,QLineEdit,QComboBox,QPushButton,QTabWidget,QSplitter,
     QAbstractItemView,QFileDialog,QCheckBox,QSpinBox,QPlainTextEdit,QMessageBox)
@@ -20,11 +20,13 @@ from telemetry.engineering import exits,lap_data,warnings_for,pair_exits
 from telemetry.tick_source import in_front
 from gui.engineering_plot import EngineeringPlot
 from gui.calibration_tab import CalibrationTab
-from gui.style import text as ui_text, icon, LIME
+from gui.style import text as ui_text, clock, font, icon, picture
 from gui.session_view import SessionRow, LapOverview, timestamp
 from telemetry.tyre_report import tyre_report
 from telemetry.sfl_model import CAR, TRACK
 from telemetry.sfl_report import report
+from telemetry.names import MODES, Names
+from telemetry.theme import INK, PANEL, WARN, YOU, A, B, mix
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 from datetime import datetime
@@ -52,13 +54,6 @@ def fmt(value, digits=2):
     if isinstance(value,str):
         return value
     return f"{value:.{digits}f}".replace(".",",")
-
-
-def clock(t):
-    if t is None:
-        return "—"
-    ms = round(t*1000)
-    return f"{ms//60000}:{ms//1000%60:02},{ms%1000:03}"
 
 
 def label(text=""):
@@ -90,13 +85,14 @@ def table(head):
     w.setEditTriggers(QAbstractItemView.NoEditTriggers)
     w.setSelectionBehavior(QAbstractItemView.SelectRows)
     w.setSelectionMode(QAbstractItemView.SingleSelection)
-    w.setAlternatingRowColors(True)
     w.setShowGrid(False)
     w.horizontalHeader().setStretchLastSection(True)
+    w.horizontalHeader().setDefaultAlignment(Qt.AlignLeft|Qt.AlignVCenter)
     return w
 
 
 def fill(w,rows):
+    figures = font(13,QFont.Normal)
     w.setUpdatesEnabled(False)
     w.blockSignals(True)
     try:
@@ -106,6 +102,8 @@ def fill(w,rows):
             for j,text in enumerate(rec):
                 cell = QTableWidgetItem(str(text))
                 cell.setToolTip(str(text))
+                if cell.text()[:1] in "0123456789+-":
+                    cell.setFont(figures)
                 w.setItem(i,j,cell)
         w.resizeColumnsToContents()
         for j in range(w.columnCount()):
@@ -114,6 +112,9 @@ def fill(w,rows):
     finally:
         w.blockSignals(False)
         w.setUpdatesEnabled(True)
+
+
+KINDS = {"Fahrten aus iRacing":"IBT","Eigene Aufzeichnungen":"CSV","Setups":"STO","Hinweise":"Hinweise"}
 
 
 class GarageTab(QWidget):
@@ -137,30 +138,32 @@ class GarageTab(QWidget):
         self.showing = []
         self.closing = False
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16,12,16,14)
-        layout.setSpacing(12)
+        layout.setContentsMargins(24,18,24,18)
+        layout.setSpacing(14)
         self.status = label()
         self.status.setObjectName("muted")
         self.status.setMinimumWidth(280)
-        self.rescan = button("Aktualisieren",self.start)
-        self.browse = button("iRacing-Ordner…",self.choose)
-        self.browse.setIcon(icon("folder"))
-        self.rescan.setIcon(icon("refresh"))
+        self.rescan = picture(button("Aktualisieren",self.start),"refresh")
+        self.browse = picture(button("iRacing-Ordner",self.choose),"folder")
         row(layout,ui_text("Aufzeichnungen","title"),self.status,self.browse,self.rescan)
         layout.itemAt(0).layout().setStretch(1,1)
+        layout.itemAt(0).layout().setSpacing(12)
         split = QSplitter()
         layout.addWidget(split)
         left = QWidget()
         library = QVBoxLayout(left)
-        library.setContentsMargins(0,0,4,0)
+        library.setContentsMargins(0,0,0,0)
+        library.setSpacing(10)
         self.kind = QComboBox()
-        self.kind.addItems(["IBT","CSV","STO","Hinweise"])
+        for name,kind in KINDS.items():
+            self.kind.addItem(name,kind)
         self.query = QLineEdit()
         self.query.setPlaceholderText("Auto, Strecke, Datum, Setup …")
         self.query.setClearButtonEnabled(True)
         self.query.addAction(icon("search"),QLineEdit.LeadingPosition)
         self.clean = QCheckBox("Mit Runden")
-        row(library,self.kind,self.query,self.clean)
+        row(library,self.kind,self.clean)
+        library.addWidget(self.query)
         self.list = table(["Aufzeichnung"])
         self.list.setItemDelegate(SessionRow(self.list))
         self.list.setMouseTracking(True)
@@ -171,18 +174,19 @@ class GarageTab(QWidget):
         self.count = label()
         self.count.setObjectName("muted")
         library.addWidget(self.count)
-        self.pin = button("Auswahl als A merken",self.pin_a)
+        self.pin = button("Als A merken",self.pin_a)
         self.unpin = button("A lösen",self.reset_a)
         row(library,self.pin,self.unpin)
-        self.ref = label("Wähle eine Referenzrunde für A. Danach eine zweite Runde oder Datei für B.")
+        self.ref = label("Zum Vergleichen: eine Runde als A merken, dann eine zweite wählen, das ist B.")
         self.ref.setObjectName("muted")
         library.addWidget(self.ref)
         split.addWidget(left)
         right = QWidget()
         work = QVBoxLayout(right)
-        work.setContentsMargins(4,0,0,0)
+        work.setContentsMargins(0,0,0,0)
+        work.setSpacing(10)
         self.title = label()
-        self.title.setStyleSheet("font-size:18px;font-weight:600")
+        self.title.setObjectName("heading")
         self.desc = label()
         work.addWidget(self.title)
         self.desc.setObjectName("muted")
@@ -192,21 +196,25 @@ class GarageTab(QWidget):
         self.skip.setRange(0,20)
         self.skip.setToolTip("Die ersten vollständigen Runden pro Datei aus der Pace-Wertung nehmen. Keine automatische Reifenerkennung.")
         self.skip.setSuffix(" auslassen")
-        self.export = button("Runden-CSV…",self.save_csv)
+        self.skip.lineEdit().setTextMargins(8,0,0,0)
+        self.export = picture(button("Runden als CSV",self.save_csv),"export")
         self.job = None
         self.simulate = button("SFL simulieren",self.run_simulation)
         self.simulate.setToolTip("Prognose aus Fixed-Dateien derselben Version gegen die ausgewählte Aufzeichnung testen")
-        self.export.setIcon(icon("export"))
-        self.simulate.setObjectName("primary")
+        self.lap.setMinimumWidth(200)
+        self.skip.setMinimumWidth(130)
         row(work,self.lap,self.skip,self.export,self.simulate)
+        work.itemAt(2).layout().addStretch()
         self.tabs = QTabWidget()
         work.addWidget(self.tabs)
         split.addWidget(right)
-        split.setSizes([355,1000])
+        split.setSizes([380,960])
         split.setStretchFactor(1,1)
         split.setChildrenCollapsible(False)
-        self.laps = table(["R","Zeit","Überl. s","Lenk. max °","Vmax","Vollgas %","ABS s","Start l","Asphalt °C","Wertung"])
+        self.laps = table(["Runde","Zeit","Bremse +\nLenkung s","Lenkung\nmax. °","Tempo\nmax. km/h","Vollgas\n%","ABS\ns","Tank\nl","Asphalt\n°C","Wertung"])
         self.laps.horizontalHeader().setMinimumSectionSize(46)
+        for column in range(9):
+            self.laps.horizontalHeaderItem(column).setTextAlignment(Qt.AlignCenter)
         self.pace = table(["Messwert","A","B","B − A"])
         self.zones = table(["Bremse % Strecke","Min km/h","Überl. s","Lenkung °","95 % nach s","Lupfer pp","Δ 95 % s","Δ Lupfer pp"])
         self.config = table(["Parameter","A","B"])
@@ -226,9 +234,9 @@ class GarageTab(QWidget):
         self.page("Runden",self.overview,self.laps,self.lapinfo)
         self.page("Vergleich",self.paceinfo,self.pace)
         self.tabs.addTab(self.chart,"Kurven")
-        self.page("Exits",self.zoneinfo,self.zones)
-        self.page("Setup",label("IBT-Momentaufnahme pro Datei. Messwerte wie Fahrzeughöhe können auch durch die Tankfüllung abweichen."),self.only_diff,self.config)
-        self.page("21 Sektoren",label("21 gleich lange Abschnitte der gewählten Runden. Am Ende der Tabelle stehen die offiziellen Sektoren der Strecke. Positive Werte bedeuten Zeitverlust für B."),self.splits)
+        self.page("Kurvenausgang",self.zoneinfo,self.zones)
+        self.page("Setup",label("Das Setup zu Beginn der Aufzeichnung. Messwerte wie die Fahrzeughöhe können auch durch die Tankfüllung abweichen."),self.only_diff,self.config)
+        self.page("Abschnitte",label("21 gleich lange Abschnitte der gewählten Runden. Am Ende der Tabelle stehen die offiziellen Sektoren der Strecke. Positive Werte bedeuten Zeitverlust für B."),self.splits)
         self.page("Kanäle",self.channelinfo,self.channels)
         self.note = QPlainTextEdit()
         self.note.setPlaceholderText("Z. B. B · Raidillon hinten leicht · Pouhon bewusst gelupft · frische Slicks")
@@ -245,10 +253,6 @@ class GarageTab(QWidget):
         self.page("Session",label("Fahrzeug-, Strecken- und Sessiondaten aus dem Kopf der Aufzeichnung. Fahrernamen und Kennungen werden nicht übernommen."),self.session)
         self.calibration = CalibrationTab(self,table,label,fill)
         self.tabs.addTab(self.calibration,"Kalibrierung")
-        self.open_calibration = button("Kalibrierung",lambda: self.tabs.setCurrentWidget(self.calibration))
-        self.open_calibration.setIcon(icon("sliders","#192010"))
-        self.open_calibration.setObjectName("primary")
-        layout.itemAt(0).layout().addWidget(self.open_calibration)
         self.kind.currentTextChanged.connect(self.filter)
         self.clean.toggled.connect(self.filter)
         self.delay = QTimer(self,singleShot=True,interval=180)
@@ -271,8 +275,15 @@ class GarageTab(QWidget):
     def page(self,title,*parts):
         panel = QWidget()
         layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0,10,0,0)
+        layout.setSpacing(10)
         for part in parts:
+            if isinstance(part,QLabel):
+                part.setObjectName("muted")
             layout.addWidget(part)
+        if title=="Vergleich":
+            layout.addStretch()  # without a reference there is no table
+            layout.setStretch(1,1)
         self.tabs.addTab(panel,title)
 
     def choose(self):
@@ -318,7 +329,7 @@ class GarageTab(QWidget):
         self.output += bytes(self.worker.readAll()).decode("utf-8","replace")
         n,_,total = self.output.strip().rpartition("\n")[2].partition("/")
         if n.isdigit() and total.isdigit():
-            self.status.setText(f"    Import   {n} / {total}")
+            self.status.setText(f"Import   {n} / {total}")
 
     def failed(self,error):
         if error==QProcess.FailedToStart:  # finished does not come then
@@ -331,7 +342,7 @@ class GarageTab(QWidget):
         self.worker = None
         if not self.closing:
             with in_front():
-                new = failure or not self.records or self.changed()
+                new = failure or not self.records or self.changed() or Names(self.db).known!=self.names.known
                 if new:
                     self.reload()
             if not new:
@@ -365,13 +376,15 @@ class GarageTab(QWidget):
         self.db.close()
 
     def reload(self):
+        self.names = Names(self.db)
         self.records = list(self.db.execute(
             "SELECT path,kind,date,car,track,mode,setup,best,clean,total,error,stamp FROM files ORDER BY date DESC,path"))
         if self.a and not any(r["path"]==self.a["path"] and r["stamp"]==self.a["stamp"] for r in self.records):
             self.reset_a()
         nums = [sum(r["kind"]==k and not r["error"] for r in self.records) for k in ("IBT","CSV","STO")]
         errors = sum(bool(r["error"]) for r in self.records)
-        self.status.setText(f"    {nums[0]} IBT    /    {nums[1]} CSV    /    {nums[2]} Setups    ·    {errors} Hinweise")
+        self.status.setText(f"{nums[0]} Fahrten aus iRacing   ·   {nums[1]} eigene Aufzeichnungen   ·   {nums[2]} Setups"
+                            +(f"   ·   {errors} Hinweise" if errors else ""))
         self.status.setToolTip(str(self.root))
         self.stale = self.window().isVisible() and not self.isVisible()
         if not self.stale:  # else another tab is open, and showEvent makes up for it
@@ -387,7 +400,7 @@ class GarageTab(QWidget):
     def open_recording(self,path):
         if not path:
             return
-        self.kind.setCurrentText("IBT")
+        self.kind.setCurrentIndex(self.kind.findData("IBT"))
         self.query.clear()
         self.delay.stop()
         self.filter()
@@ -400,14 +413,15 @@ class GarageTab(QWidget):
 
     def filter(self):
         self.stale = False
-        k = self.kind.currentText()
+        k = self.kind.currentData()
         words = self.query.text().casefold().split()
         self.clean.setEnabled(k in ("IBT","CSV"))
         self.showing = [r for r in self.records if
             (bool(r["error"]) if k=="Hinweise" else r["kind"]==k and not r["error"])
             and (not self.clean.isEnabled() or not self.clean.isChecked() or r["clean"])
-            and all(w in " ".join(r[c] for c in ("path","car","track","mode","setup","error","date")).casefold() for w in words)]
-        self.count.setText(f"{len(self.showing)} Dateien  ·  {sum(r['clean'] for r in self.showing)} gefilterte Runden")
+            and all(w in " ".join([*(r[c] for c in ("path","car","track","mode","setup","error","date")),
+                self.names.car(r["car"]),*self.names.track(r["track"]),MODES.get(r["mode"],"")]).casefold() for w in words)]
+        self.count.setText(f"{len(self.showing)} Dateien   ·   {sum(r['clean'] for r in self.showing)} gewertete Runden")
         sessions = k in ("IBT","CSV")
         self.list.horizontalHeader().setVisible(not sessions)
         self.list.blockSignals(True)
@@ -420,9 +434,11 @@ class GarageTab(QWidget):
             fill(self.list,rows)
             for i,r in enumerate(self.showing):
                 cell = self.list.item(i,0)
-                title = r["track"].replace("_"," ").title().replace(" Gp"," GP")
-                cell.setData(Qt.UserRole,(title,clock(r["best"]),r["car"],timestamp(r["date"])))
-                cell.setToolTip(f"{r['track']} · {r['mode']} · {r['clean']}/{r['total']} Runden"+chr(10)+r["path"])
+                track,variant = self.names.track(r["track"])
+                mode = MODES.get(r["mode"],r["mode"])
+                cell.setData(Qt.UserRole,(track,clock(r["best"]),f"{mode} · {self.names.car(r['car'])}",timestamp(r["date"])))
+                cell.setToolTip(" · ".join(filter(None,(track,variant,mode,f"{r['clean']} von {r['total']} Runden gewertet")))
+                                +chr(10)+r["path"])
         else:
             self.list.setHorizontalHeaderLabels(["Auto","Datei","Ordner","Typ","Status"])
             rows = [(r["car"],Path(r["path"]).name,Path(r["path"]).parent.name,r["kind"],r["error"] or "OK") for r in self.showing]
@@ -447,7 +463,7 @@ class GarageTab(QWidget):
         item = self.b or {}
         valid = [(n,l) for n,l in enumerate(item.get("laps",[])) if not l["reason"]]
         for n,l in valid:
-            self.lap.addItem(f"Runde {l['lap']}    ·    {clock(l['time'])}",n)
+            self.lap.addItem(f"Runde {l['lap']}   {clock(l['time'])}",n)
         if valid:
             best = min(valid,key=lambda pair:pair[1]["time"])[0]
             idx = self.lap.findData(old) if prev and prev["path"]==item["path"] else -1
@@ -462,7 +478,6 @@ class GarageTab(QWidget):
         meta = item.get("meta",{})
         self.simulate.setVisible(item.get("kind")=="IBT" and meta.get("car")==CAR
                                  and meta.get("track")==TRACK and bool(valid))
-        self.open_calibration.setEnabled("meta" in item)
         self.tabs.setEnabled("meta" in item)
         self.tabs.setVisible("meta" in item)
         if "meta" not in item:
@@ -475,11 +490,10 @@ class GarageTab(QWidget):
             self.desc.setText(item.get("path","")+"\n"+text)
             return
         m = item["meta"]
-        self.title.setText(f"{m.get('CarScreenName',m['car'])}   /   {m['TrackDisplayName']}   {m['TrackConfigName']}")
-        self.desc.setText(f"{timestamp(item['date'])}   ·   {item['mode']}   ·   {m.get('DriverSetupName') or 'ohne Setup'}   ·   "
-                          f"{m.get('DriverSetupLoadTypeName','CSV')}   ·   {m['hz']} Hz {'(nominal)' if item['kind']=='CSV' and m['hz']<60 else ''}   ·   "
-                          f"Build {m.get('BuildVersion') or '—'}")
-        self.desc.setToolTip(item["path"])
+        self.title.setText("   /   ".join(p for p in (*self.names.track(m["track"]),m.get("CarScreenName",m["car"])) if p))
+        self.desc.setText("   ·   ".join((MODES.get(item["mode"],item["mode"]),timestamp(item["date"]),
+                          "Setup "+m["DriverSetupName"] if m.get("DriverSetupName") else "ohne Setup",f"{m['hz']} Messungen je Sekunde")))
+        self.desc.setToolTip(f"{item['path']}\nSetup geladen als {m.get('DriverSetupLoadTypeName','CSV')}, Build {m.get('BuildVersion') or '—'}")
         self.refresh()
 
     def save_note(self):
@@ -490,12 +504,13 @@ class GarageTab(QWidget):
     def pin_a(self):
         self.a = self.b
         self.alap = self.current()
-        self.ref.setText(f"A   ·   {self.a['date']}   ·   {self.a['meta']['track']}   ·   "+(f"R{self.alap['lap']}" if self.alap else "Setup"))
+        self.ref.setText(f"A ist {self.names.track(self.a['meta']['track'])[0]}, {timestamp(self.a['date'])}, "
+                         +(f"Runde {self.alap['lap']}" if self.alap else "nur das Setup"))
         self.refresh()
 
     def reset_a(self):
         self.a = self.alap = None
-        self.ref.setText("Keine Referenz. Wähle eine IBT-Datei als A.")
+        self.ref.setText("Zum Vergleichen: eine Runde als A merken, dann eine zweite wählen, das ist B.")
         self.refresh()
 
     def pick_lap(self,i,_):
@@ -532,12 +547,12 @@ class GarageTab(QWidget):
             laps = self.b["laps"]
             vals = pace(laps,self.skip.value())
             self.overview.show_laps(laps,vals,self.skip.value())
-            self.lapinfo.setText("Überlappung bei Bremse > 5 % und Lenkwinkel > 15°. Klick auf einen Punkt im Verlauf wählt die Runde.")
+            self.lapinfo.setText("Bremse + Lenkung: so lange war beides zugleich im Spiel. Ein Klick auf einen Punkt im Verlauf wählt die Runde.")
             rows = []
             for n,l in enumerate(laps):
                 reason = l["reason"] or ("Ausgelassen" if n<self.skip.value() else "OK")
                 if l.get("affected"):
-                    reason += " · S " + ", ".join(map(str,l["affected"]))
+                    reason += " · Abschnitt " + ", ".join(map(str,l["affected"]))
                 rows.append([l["lap"],clock(l["time"]),fmt(l.get("trail")),fmt(l.get("lock"),1),fmt(l.get("vmax"),1),
                              fmt(l.get("full"),1),fmt(l.get("abs_s")),fmt(l.get("FuelLevel"),1),
                              fmt(l.get("TrackTempCrew"),1),reason])
@@ -546,10 +561,10 @@ class GarageTab(QWidget):
                 self.laps.setColumnWidth(column,self.laps.columnWidth(column)+8)
             for n,l in enumerate(laps):
                 if l["reason"]:
-                    self.laps.item(n,9).setForeground(QColor("#ffb480"))
+                    self.laps.item(n,9).setForeground(QColor(WARN))
                 elif l["time"]==vals.get("best") and n>=self.skip.value():
-                    self.laps.item(n,1).setForeground(QColor(LIME))
-                    self.laps.item(n,9).setText("Bestzeit")
+                    self.laps.item(n,1).setForeground(QColor(YOU))
+                    self.laps.item(n,9).setText("Beste Runde")
                 for c in range(9):
                     self.laps.item(n,c).setTextAlignment(Qt.AlignCenter)
             if self.current():
@@ -559,9 +574,10 @@ class GarageTab(QWidget):
         elif tab==2:
             curves = []
             if comparable(self.a,self.b) and self.alap:
-                curves.append((f"A türkis · R{self.alap['lap']}","#63dccc",self.a,self.alap))
+                curves.append((f"A, Runde {self.alap['lap']}",A,self.a,self.alap))
             if self.current():
-                curves.append((f"B orange · R{self.current()['lap']}","#ffac75",self.b,self.current()))
+                curves.append((f"B, Runde {self.current()['lap']}" if curves else f"Runde {self.current()['lap']}",
+                               B,self.b,self.current()))
             self.chart.update_laps(curves)
         elif tab==3:
             try:
@@ -652,12 +668,14 @@ class GarageTab(QWidget):
             for i,(_,x,y) in enumerate(rows):
                 if x!=y:
                     for j in (1,2):
-                        self.config.item(i,j).setBackground(QColor("#23586a"))
-                        self.config.item(i,j).setForeground(QColor("white"))
+                        self.config.item(i,j).setBackground(QColor(mix(YOU,PANEL,.2)))
+                        self.config.item(i,j).setForeground(QColor(INK))
 
     def compare(self):
+        self.pace.setVisible(comparable(self.a,self.b))
         if not comparable(self.a,self.b):
-            self.paceinfo.setText("Markiere eine IBT-Datei als A und wähle für B dasselbe Auto auf demselben Layout. CSV bleibt separat, damit Runden nicht doppelt zählen.")
+            self.paceinfo.setText("Merke links eine Fahrt aus iRacing als A und wähle dann eine zweite mit demselben Auto auf derselben Strecke. "
+                                  "Eigene Aufzeichnungen zählen hier nicht mit, sonst kämen Runden doppelt vor.")
             fill(self.pace,[])
             return
         a,b = [pace(item["laps"],self.skip.value()) for item in (self.a,self.b)]
@@ -671,7 +689,7 @@ class GarageTab(QWidget):
                 warnings.append(name)
         self.paceinfo.setText("Gesamte Dateien, Median nach Auslassung. Positive Zeitdifferenz = B langsamer. Keine Kausalaussage.\n"+
                               ("Prüfen: "+", ".join(warnings) if warnings else "Verkehr und Reifenalter separat prüfen."))
-        keys = {"n":"Runden","best":"Bestzeit","time":"Median","mad":"MAD · s","vmax":"Vmax · km/h",
+        keys = {"n":"Runden","best":"Bestzeit","time":"Median","mad":"Streuung · s","vmax":"Vmax · km/h",
                 "trail":"Bremsen + Lenken · s","full":"Vollgas · %","abs_s":"ABS aktiv · s",
                 "FuelLevel":"Sprit am Rundenanfang · l","used":"Verbrauch · l","TrackTempCrew":"Strecke · °C",
                 **{k:f"{k} Bodenfreiheit · P1 mm" for k in ("LF","RF","LR","RR")},**LABELS}

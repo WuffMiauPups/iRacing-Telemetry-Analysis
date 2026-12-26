@@ -12,10 +12,12 @@ mini-sector heatmap, theoretical best lap, brake / throttle / steering
 variance per corner, and lap overlays when the session ends. The live tab
 shows the track, opponents, current-session sector deltas, car status, and
 your all-time personal best at the current track. The analyze tab lets you
-browse every session you've ever logged and zoom into single corners; the
-compare tab puts two sessions side by side.
+browse every session you've ever logged and zoom into single corners, the
+compare tab puts two sessions side by side, and the Splitzeiten tab shows how
+your times stand against five driver levels.
 
 ![Live tab](docs/screenshots/live-tab.png)
+*Made-up race.*
 
 ---
 
@@ -23,18 +25,20 @@ compare tab puts two sessions side by side.
 
 ### Live tab (driving)
 
-- **Personal-best banner** shows your all-time fastest lap at the current track and when you set it, scanned across every past session in `race_logs/`.
-- **Live sector-delta banner** as you cross each of the 3 main sector boundaries, shows the just-completed sector's time with delta to your session best. Star marker for new bests.
-- **Qualifying panel** large best/last/delta display, auto-emphasised in Qualifying sessions.
+- **Start page** as long as iRacing is not running: your last drive with its best lap, and the ones before it, one click away from the analysis.
+- **Personal best** your all-time fastest lap at the current track and when you set it, scanned across every past session in `race_logs/`.
+- **Sector tiles** the best time of each of the 3 main sectors. The one you just finished shows its time and the delta to your session best: green, red, or purple for a new best.
+- **Best-lap panel** large best/last/delta display, with an orange edge in Qualifying sessions.
 - **Timing panel** car ahead + you + car behind, with gaps, per-lap delta, sector times, and "will catch / will be caught in ~N laps" projections.
-- **Track map** live positions of all cars, coloured by classification position.
-- **Car-status panel** RPM, oil temp, water temp, voltage, with green/yellow/red threshold coloring.
+- **Track map** live positions of all cars, your own in orange.
+- **Car-status panel** RPM, oil temp, water temp and voltage, which turn yellow and red when they leave the safe range.
+- **Readable from a distance** the writing grows with the window.
 - **One recording per session** practice, qualifying and race get a folder each, and so does every change of server, track or car. The plots and summaries of the one before are made while the next one is already being recorded.
 - **Auto-finalize** 5 s after iRacing disconnects, if you completed ≥ 1 lap, the recording is finished. When iRacing comes back, the app goes on by itself.
 
-### Analyze tab (post-session)
+### Analyze tab, "Analyse" (post-session)
 
-- **Session tree** all your past sessions grouped by track, with lap-time labels.
+- **Session list** every iRacing recording (`.ibt`) with a search and filters for setup, session and result, or your own recordings from `race_logs/` grouped by track.
 - **Lap overlay** interactive matplotlib plot of Speed / Gas / Brake / Gear / Steering / Delta-to-Best across track position. Click a lap's legend entry to toggle it. Delta-to-Best is the real time delta in seconds, read from the sim's lap clock. Laps without a valid lap time (outlap, aborted lap) start unticked.
 - **Corner zoom** the mouse wheel zooms, dragging selects a range, and the *Zoom* list jumps straight to any braking zone of the best lap (◀ / ▶ step through them). Every graph's y-axis re-fits to the visible section, so a single corner fills the plot. Right-drag pans, double-click shows the whole lap again.
 - **Mini-sector heatmap** 21 sectors × N laps, coloured by delta to sector-best. 3 main-sector dividers drawn. Title shows theoretical best time.
@@ -46,12 +50,12 @@ compare tab puts two sessions side by side.
 ![Mini-sector heatmap](docs/screenshots/mini-sectors.png)
 ![Lap-time progression](docs/screenshots/lap-times.png)
 
-### Compare tab (two sessions side by side)
+### Compare tab, "Vergleich" (two sessions side by side)
 
-- **Two-session overlay** pick any two `race_logs/` folders and overlay their fastest (or any) laps. Session A is cyan, Session B is orange.
+- **Two-session overlay** pick any two `race_logs/` folders and overlay their fastest (or any) laps. Session A is blue, Session B is orange.
 - **Six channels** Speed, Gas, Brake, Gear, Steering, SteeringWheelTorque, all on a shared track-position x-axis.
 - **Delta panel** cumulative `B − A` time across the lap, filled green where B was faster and red where A was faster. Shows you exactly which corners decide the gap.
-- **Sector-delta table** 21 mini-sectors + 3 main-sector rollups + total, with the delta cell color-coded by who was faster.
+- **Sector-delta table** the lap and its 3 main sectors, then the 21 mini-sectors, with the delta color-coded by who was faster.
 - **Auto best-lap picking** each session defaults to its own best lap (by sum-of-sectors); both are overridable via per-side dropdowns.
 - **Same-track guardrail** cross-track comparisons are blocked (LapDistPct geometry is track-specific). Cross-car comparisons are allowed but flagged with a soft warning.
 
@@ -59,12 +63,16 @@ compare tab puts two sessions side by side.
 
 - **Five levels** by iRating before the race: Anfänger (below 1300), Average, Fortgeschritten (from 2400), Elite (from 3600) and Alien (from 5200), for every class, track and layout found in your downloaded race results.
 - **Qualifying, best race lap and race pace** for the typical driver of a level (median) and for the top five of a split. Race pace is the median of a driver's clean laps.
+- **Your own times beside them** for every combination you have driven: your best lap, your usual qualifying lap and your usual race pace, the level they reach and the gap to the next one. They come from iRacing's own recordings (`.ibt`) and are worked out the same way: one time per session, then the median. Laps with an incident do not count.
 - **Seasons stay apart** because the same track is often more than a second slower in the heat. Wet races are left out, also those where the results mention no rain.
 - **Data** `eventresults/eventresult-<id>.json` and `eventresults/laps/lapchart-<id>.json` as iRacing's data API returns them. New files are read while the tab is open. The folder stays on your machine, it holds other drivers' names.
 
+![Splitzeiten tab](docs/screenshots/splits-tab.png)
+*The orange times are made up.*
+
 ### Data logging (always on)
 
-- **All-channel recording** (`channels/`) every variable in the sim's live memory at the full 60 Hz, including the per-car arrays of all opponents and the 360 Hz steering torque. Compressed, lossless, one file per minute. The Data Center reads it like an IBT file.
+- **All-channel recording** (`channels/`) every variable in the sim's live memory at the full 60 Hz, including the per-car arrays of all opponents and the 360 Hz steering torque. Compressed, lossless, one file per minute. The Aufzeichnungen tab reads it like an IBT file.
 - **Detailed CSV** (`telemetry_detailed.csv`) 61 channels at 60 Hz for the Analyze and Compare tabs: speed, throttle, brake, gear, RPM, steering angle + torque, position, class position, current / last / best lap times, gaps ahead / behind, incidents, fuel level & usage, lateral / longitudinal acceleration, yaw / pitch / roll, velocity XYZ, oil temp & pressure, water temp, voltage, session flags, pit status, delta-to-best-lap.
 - **Lap summary CSV** (`lap_summary.csv`) per-lap aggregated stats under the sim's own lap number: lap time, place and places gained, fuel used, avg / max speed, gear shifts. `LapsDone` counts the laps that are really driven: in a race those up to the finish, else from line to line.
 - **session_meta.json** track key, car name, session type, start time, official sector boundaries, car setup and the car / weekend data of the session header. No driver names or IDs. Written once at session start so post-session tools can reload the track layout without an iRacing connection.
@@ -204,7 +212,7 @@ pip install -r requirements.txt
 | Package | Version | Purpose |
 |---|---|---|
 | [pyirsdk](https://github.com/kutu/pyirsdk) | ≥ 1.3.0 | iRacing shared-memory SDK |
-| [PySide6](https://doc.qt.io/qtforpython-6/) | ≥ 6.6 | GUI framework |
+| [PySide6](https://doc.qt.io/qtforpython-6/) | ≥ 6.7 | GUI framework |
 | [matplotlib](https://matplotlib.org/) | ≥ 3.7.0 | All plots, embedded in Qt and as PNGs |
 | [numpy](https://numpy.org/) | ≥ 1.24.0 | Array operations, interpolation |
 | [rich](https://github.com/Textualize/rich) | ≥ 13.0.0 | Terminal UI for the legacy CLI |
@@ -267,10 +275,13 @@ stufenzeiten.py            Lap times by driver level from downloaded race result
 
 gui/
   live_tab.py              Live tab: map + timing + sectors + car status
+  standby.py               Start page: the last drives, while iRacing is not running
+  strategy_tab.py          Strategie tab: pit window, gaps and fuel during a race
   analyze_tab.py           Analyze tab: session tree + 4 plot sub-tabs + CSV export
   compare_tab.py           Compare tab: two-session overlay + sector delta table
-  splits_tab.py            Splitzeiten tab: lap times of five driver levels
-  compare_plot_widget.py   Cyan/orange two-lap overlay with cumulative delta panel
+  splits_tab.py            Splitzeiten tab: lap times of five driver levels and your own
+  garage_tab.py            Aufzeichnungen tab: every recording and setup, searchable
+  compare_plot_widget.py   Blue/orange two-lap overlay with cumulative delta panel
   worker.py                QThread worker that drives iRacing + emits snapshots
   timing_panel.py          Ahead / you / behind gap display
   qualifying_panel.py      Large best-lap display (emphasised in quali)
@@ -278,8 +289,14 @@ gui/
   car_status_panel.py      RPM / oil / water / voltage with thresholds
   lap_plot_widget.py       Interactive overlay plot with corner zoom (inside analyze tab)
   log_browser_model.py     Tree model for race_logs/ browsing
+  style.py                 Fonts, icons, controls and the navigation
+  chart_style.py           Buttons and time axis shared by the charts
+  track_outline.py         The shape of a track, drawn from track_db/
 
 telemetry/
+  theme.py                 Every colour by its meaning, and the style of all charts
+  names.py                 Readable names for the sim's keys of cars and tracks
+  own_times.py             Your best lap, usual qualifying and race pace per car and track
   connection.py            Shared-memory interface, non-blocking check_connection
   tick_source.py           Gap-free 60 Hz reader for the shared memory
   recorder.py              Feeds each tick to CSV, archive and track mapper
@@ -309,7 +326,7 @@ tests/
   test_pure_functions.py
   test_session_compare.py  Pure-function tests for the Compare data layer
   test_timing_math.py      Sector times, gaps, pace filter, lap times, logger
-  test_recording.py        Shared memory -> recording -> Data Center (fake sim)
+  test_recording.py        Shared memory -> recording -> catalogue (fake sim)
   test_lap_plot_zoom.py    Overlay zoom (PySide6, offscreen)
 
 track_db/                  Per-track layout JSON (checked in; small and reusable)

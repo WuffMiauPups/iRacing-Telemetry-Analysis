@@ -136,13 +136,13 @@ NUMBERS = ['R1', 'R2', 'R3', 'R1 #2', 'R2 #2', 'R3 #2', 'R4']
 def test_pictures_show_the_sims_lap_numbers(tmp_path, pictures, leave_out, names):
     generate_lap_analysis(record(tmp_path / 'a_Practice', *TWICE, leave_out=leave_out))
     for name in ('lap_analysis.png', 'lap_delta_analysis.png'):
-        shown = {label.split(' (')[0] for label, _, _ in lap_lines(pictures[name].axes[0])}
+        shown = {label.split('   ')[0] for label, _, _ in lap_lines(pictures[name].axes[0])}
         assert shown | {names[5]} == set(names[1:]), name  # the best lap is the zero line of the delta
     delta, sectors = pictures['lap_delta_analysis.png'], pictures['mini_sectors.png']
-    assert f'({names[5]})' in delta._suptitle.get_text()
-    assert f'Best ({names[5]})' in [line.get_label() for line in delta.axes[0].get_lines()]
-    assert [row.get_text().split(' (')[0] for row in sectors.axes[0].get_yticklabels()] == names[1:]
-    assert f'S1={names[5]} S2' in sectors.texts[0].get_text()
+    assert delta._suptitle.get_text().endswith(f' {names[5]}')
+    assert f'{names[5]}   beste Runde' in [line.get_label() for line in delta.axes[0].get_lines()]
+    assert [row.get_text().split('   ')[0] for row in sectors.axes[0].get_yticklabels()] == names[1:]
+    assert [column.get_text() for column in sectors.axes[0].get_xticklabels()] == [f'{i}\n{names[5]}' for i in range(1, 22)]
 
 
 UNSCORED = [OUT, lap(92, scored=False), lap(91, scored=False), lap(90, end=.2)]
@@ -271,8 +271,9 @@ def test_app_shows_the_sims_lap_numbers(app, tmp_path, monkeypatch):
         analysis._load_session(session)
         laps = analysis.lap_list
         assert names(laps.count(), lambda i: laps.item(i).text()) == expected
-        assert f'Beste Runde: {expected[5]}  1:29' in analysis.summary_label.text()
-        lines = {name.split(' (')[0] for axes in analysis.plot.figure.axes for name, _, _ in lap_lines(axes)}
+        named, time = analysis.figures[0]
+        assert named.text() == f'Beste Runde, {expected[5]}' and time.text().startswith('1:29')
+        lines = {name.split('   ')[0] for axes in analysis.plot.figure.axes for name, _, _ in lap_lines(axes)}
         assert lines == set(expected)
         analysis._on_export_theoretical()
         assert export.read_text(encoding='utf-8').splitlines()[1].split(',')[2] == expected[5]
@@ -289,6 +290,7 @@ def test_app_shows_the_sims_lap_numbers(app, tmp_path, monkeypatch):
         assert [line.get_label() for line in compare.plot_widget.figure.axes[0].get_lines()][:2] == shown
     assert names(compare.lap_a_combo.count(), compare.lap_a_combo.itemText) == NUMBERS[1:]
     assert names(compare.lap_b_combo.count(), compare.lap_b_combo.itemText) == [f'R{i}' for i in range(1, 7)]
-    assert 'R3 #2 1:29' in compare.summary_label.text() and 'R5 1:29' in compare.summary_label.text()
+    for side, name in (compare.side_a, 'R3 #2'), (compare.side_b, 'R5'):
+        assert side.lap.currentText().startswith(f'{name}   1:29') and side.time.text().startswith('1:29')
     analysis.deleteLater()
     compare.deleteLater()

@@ -11,9 +11,7 @@ Note: per _load_and_group_laps, Throttle and Brake are already scaled to 0–100
 import os
 import numpy as np
 
-import matplotlib
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt
+from telemetry import theme
 
 
 BRAKE_THRESHOLD_PCT = 3.0        # Brake > 3% = "applied" (catches trail/rotation brushes)
@@ -192,65 +190,47 @@ def build_variance_figure(brake_clusters, throttle_clusters,
     that pre-date the corner-detection feature still work.
     """
     from matplotlib.figure import Figure
+    from matplotlib.ticker import MaxNLocator
 
     steering_clusters = steering_clusters or []
     if not brake_clusters and not throttle_clusters and not steering_clusters:
         return None
 
-    panels = [
-        (brake_clusters,    '#ff816f', 'Bremspunkt-Konsistenz (harte Bremszonen)'),
-        (throttle_clusters, '#55ff55', 'Throttle-Release Konsistenz (Lift-Punkte)'),
-        (steering_clusters, '#7fb8e8', 'Kurven-Einlenken Konsistenz (Turn-in Punkte)'),
-    ]
-
     if figure is None:
-        figure = Figure(figsize=(18, 12), facecolor='#10161e')
+        figure = Figure(figsize=(18, 12))
     else:
         figure.clear()
-        figure.patch.set_facecolor('#10161e')
-
-    n = len(panels)
-    axes = [figure.add_subplot(n, 1, i + 1) for i in range(n)]
-
+    theme.figure(figure)
+    panels = [(brake_clusters, theme.LOSS, 'Bremspunkte'), (throttle_clusters, theme.GAIN, 'Lupfer: Gas unter 90 %'),
+              (steering_clusters, theme.OTHER, 'Einlenkpunkte')]
+    number = lambda value, digits: f'{value:.{digits}f}'.replace('.', ',')
+    reach = max(max(c['max'] - c['mean'], c['mean'] - c['min']) for clusters, _, _ in panels for c in clusters)
+    axes = figure.subplots(len(panels), 1, sharey=True)
     for ax, (clusters, color, title) in zip(axes, panels):
-        ax.set_facecolor('#151d27')
-        ax.tick_params(colors='white', labelsize=9)
-        ax.grid(True, alpha=0.15, color='white', axis='y')
-        for spine in ax.spines.values():
-            spine.set_color('#344252')
-
+        theme.axes(ax, grid='y')
+        theme.title(ax, title)
+        ax.set_ylim(-reach * 115, reach * 135)
+        ax.yaxis.set_major_locator(MaxNLocator(5))
+        ax.yaxis.set_major_formatter(lambda y, _: f'{y:+.1f}'.replace('.', ',') if round(y, 6) else '0')
         if not clusters:
-            ax.text(0.5, 0.5, 'Keine konsistenten Events erkannt',
-                    color='#a2b1c4', ha='center', va='center',
-                    transform=ax.transAxes, fontsize=11)
-            ax.set_title(title, color='white', fontsize=12, fontweight='bold')
+            ax.set_xticks([])
+            ax.text(0.5, 0.5, 'In keiner Kurve oft genug an derselben Stelle', color=theme.MUTED, ha='center',
+                    va='center', transform=ax.transAxes, fontsize=10)
             continue
-
-        xs = np.arange(len(clusters))
-        means = [c['mean'] * 100 for c in clusters]
-        stds = [c['std'] * 100 for c in clusters]
-        mins = [c['min'] * 100 for c in clusters]
-        maxs = [c['max'] * 100 for c in clusters]
-
-        ax.bar(xs, means, yerr=stds, color=color, alpha=0.7,
-               edgecolor='white', linewidth=0.5, capsize=4,
-               error_kw={'ecolor': 'white', 'alpha': 0.6})
-
-        for x, mn, mx in zip(xs, mins, maxs):
-            ax.plot([x, x], [mn, mx], color='white', alpha=0.3, linewidth=1.0)
-
-        for x, c, mean in zip(xs, clusters, means):
-            ax.text(x, mean + 1, f"n={c['n_laps']}\nσ={c['std']*100:.2f}%",
-                    color='white', ha='center', fontsize=7, va='bottom')
-
-        ax.set_xticks(xs)
-        ax.set_xticklabels([f"K{i+1}\n@{c['mean']*100:.1f}%"
-                            for i, c in enumerate(clusters)],
-                           color='white', fontsize=8)
-        ax.set_ylabel('Streckenposition [%]', color='white', fontsize=10)
-        ax.set_title(title, color='white', fontsize=12, fontweight='bold')
-
-    figure.tight_layout()
+        for x, c in enumerate(clusters):
+            low, high, spread = ((v * 100) for v in (c['min'] - c['mean'], c['max'] - c['mean'], c['std']))
+            ax.plot([x, x], [low, high], color=color, alpha=.55, linewidth=1.6, solid_capstyle='round')
+            ax.plot([x, x], [-spread, spread], color=color, linewidth=9, solid_capstyle='butt')
+            ax.plot([x - .1, x + .1], [0, 0], color=theme.INK, linewidth=1.4)
+            ax.text(x, high + reach * 7, '±' + number(spread, 2), color=theme.TEXT, ha='center', va='bottom',
+                    fontsize=8.5)
+        ax.set_xlim(-.6, len(clusters) - .4)
+        most = max(c['n_laps'] for c in clusters)
+        ax.set_xticks(range(len(clusters)), [f"{number(c['mean'] * 100, 1)} %" + (
+            f"\n{c['n_laps']} Rd." if c['n_laps'] < most else '') for c in clusters])
+    figure.text(.012, .985, 'Streuung von Runde zu Runde in % der Strecke. Balken: üblich. '
+                'Linie: frühester bis spätester Punkt.', color=theme.MUTED, fontsize=9.5, va='top')
+    figure.tight_layout(rect=(0, 0, 1, .96), h_pad=1.8)
     return figure
 
 

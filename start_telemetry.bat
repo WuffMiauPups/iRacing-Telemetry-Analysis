@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-title iRacing Telemetry
+title Telemetry 2.0
 
 rem Python aus dem PATH nehmen, sonst den py-Launcher
 set "PY=python"

@@ -19,6 +19,7 @@ from telemetry.recordings import read, summarize
 
 from telemetry.calibration import enrich
 from telemetry.ibt_analysis import index_races
+from telemetry import names, own_times
 
 VERSION = 6
 WRITING = 5  # seconds since the last change up to which a recording counts as under way
@@ -40,7 +41,7 @@ def connect(file):
     CREATE TABLE IF NOT EXISTS race_results (
         path TEXT PRIMARY KEY, stamp TEXT, grid INTEGER, finish INTEGER, class_finish INTEGER);
     CREATE TABLE IF NOT EXISTS notes (path TEXT PRIMARY KEY, note TEXT);
-    """)
+    """+own_times.SCHEMA+names.SCHEMA)
     db.row_factory = sqlite3.Row
     return db
 
@@ -153,6 +154,8 @@ def scan(dbfile, root, logs, progress=lambda *_:None):
         db.executemany("DELETE FROM files WHERE path=?",[(p,) for p in stale])
         db.commit()
         index_races(db)
+        own_times.index(db)
+        names.index(db)
         progress(len(inputs),len(inputs))
     finally:
         db.close()

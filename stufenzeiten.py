@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS fahrer (
 CREATE TABLE IF NOT EXISTS stufen (
     klasse TEXT, strecke TEXT, layout TEXT, saison TEXT, stand TEXT, daten TEXT,
     PRIMARY KEY (klasse, strecke, layout, saison));
+CREATE TABLE IF NOT EXISTS nummern (
+    art TEXT, name TEXT, layout TEXT, nummer INTEGER, PRIMARY KEY (art, name, layout)) WITHOUT ROWID;
 """
 
 
@@ -169,7 +171,7 @@ def dateien(ordner):
 
 
 def lies_datei(db, ordner, sub, stand):
-    kopf, zeilen = dict(sub=sub, stand=stand, gelesen=time.time_ns(), fehler=None), []
+    kopf, zeilen, nr = dict(sub=sub, stand=stand, gelesen=time.time_ns(), fehler=None), [], []
     try:
         d = json.loads((ordner / f"eventresult-{sub}.json").read_bytes())
         d = d.get("data", d)
@@ -178,6 +180,7 @@ def lies_datei(db, ordner, sub, stand):
         kopf.update(nass=int(nass(d)), saison=f"{d['season_year']} S{d['season_quarter']}", start=d["start_time"],
                     serie=d["series_name"], strecke=d["track"]["track_name"], luft=luft(d),
                     layout=(d["track"].get("config_name") or "").replace("N/A", ""))
+        nr = nummern_aus(d)
         verlauf = ordner / "laps" / f"lapchart-{sub}.json"
         if not kopf["nass"]:
             zeilen = lies_rennen(d, json.loads(verlauf.read_bytes())["data"] if verlauf.exists() else [])
@@ -189,6 +192,30 @@ def lies_datei(db, ordner, sub, stand):
     db.executemany("INSERT INTO fahrer VALUES (?,?,?,?,?,?,?,?,?)",
                    [(sub, *(f[k] for k in ("id", "klasse", "auto", "ir", "platz", "quali", "beste", "pace")))
                     for f in zeilen])
+    db.executemany("INSERT OR REPLACE INTO nummern VALUES (?,?,?,?)", nr)
+
+
+def nummern_aus(d):
+    """iRacings Nummern der Strecke und der Autos. Aufzeichnungen nennen beide oft anders als die Ergebnisse."""
+    autos = {r["car_name"]: r.get("car_id") for s in d["session_results"] for eintrag in s["results"]
+             for r in ([eintrag] if "cust_id" in eintrag else eintrag.get("driver_results") or [])}
+    return [("strecke", d["track"]["track_name"], (d["track"].get("config_name") or "").replace("N/A", ""),
+             d["track"].get("track_id")), *(("auto", name, "", nummer) for name, nummer in autos.items())]
+
+
+def nummern_nachtragen(db, ordner):
+    """Früher Eingelesenes kennt die Nummern nicht: je Strecke und Auto ein Rennen nachlesen."""
+    for sub, in db.execute("""SELECT MAX(r.sub) FROM rennen r LEFT JOIN nummern n
+                                 ON n.art='strecke' AND n.name=r.strecke AND n.layout=r.layout
+                             WHERE r.fehler IS NULL AND n.name IS NULL GROUP BY r.strecke, r.layout
+                             UNION SELECT MAX(f.sub) FROM fahrer f LEFT JOIN nummern n ON n.art='auto' AND n.name=f.auto
+                             WHERE n.name IS NULL GROUP BY f.auto""").fetchall():
+        try:
+            d = json.loads((ordner / f"eventresult-{sub}.json").read_bytes())
+            db.executemany("INSERT OR REPLACE INTO nummern VALUES (?,?,?,?)", nummern_aus(d.get("data", d)))
+        except (KeyError, TypeError, ValueError, AttributeError, OSError):
+            pass    # beim nächsten Mal wieder
+    db.commit()
 
 
 def einlesen(ordner=ORDNER, fortschritt=lambda n, gesamt: None):
@@ -208,6 +235,7 @@ def einlesen(ordner=ORDNER, fortschritt=lambda n, gesamt: None):
                 fortschritt(n, len(neu))
             lies_datei(db, ordner, sub, soll[sub])
         db.commit()
+        nummern_nachtragen(db, ordner)
         fortschritt(len(neu), len(neu))
         berechne(db)
     finally:
@@ -284,6 +312,22 @@ def ergebnisse(ordner=ORDNER):
     finally:
         db.close()
     return dict(tabelle), zahl
+
+
+def nummern(ordner=ORDNER):
+    """Zum Finden eigener Fahrten: iRacings Nummer je (Strecke, Layout) und je Auto, dazu der erste Tag jeder Saison."""
+    if not speicher(ordner).exists():
+        return {}, {}, {}
+    db = sqlite3.connect(speicher(ordner), timeout=30)
+    try:
+        db.executescript(TABELLEN)
+        zeilen = db.execute("SELECT art, name, layout, nummer FROM nummern WHERE nummer IS NOT NULL").fetchall()
+        saisons = db.execute("SELECT saison, MIN(start) FROM rennen WHERE saison IS NOT NULL GROUP BY saison")
+        return ({(name, layout): nr for art, name, layout, nr in zeilen if art == "strecke"},
+                {name: nr for art, name, _, nr in zeilen if art == "auto"},
+                {saison: start[:10] for saison, start in saisons})
+    finally:
+        db.close()
 
 
 def neueste(saisons):

@@ -11,9 +11,9 @@ import numpy as np
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-import matplotlib.colors as mcolors
 from matplotlib.gridspec import GridSpec
 
+from telemetry import theme
 from telemetry.lap_data import (
     CHANNELS,
     RESAMPLE_POINTS,
@@ -30,6 +30,11 @@ from telemetry.lap_data import (
     get_lap_times as _get_lap_times,
 )
 from telemetry.mini_sectors import lap_time_curve
+
+
+def _legend(ax, count):
+    ax.legend(loc='upper right', fontsize=7, ncol=min(count, 5), facecolor=theme.PANEL, edgecolor='none',
+              labelcolor=theme.TEXT)
 
 
 def _find_best_lap(_laps_data, lap_times):
@@ -108,16 +113,10 @@ def generate_lap_analysis(session_dir, include_all=False):
     if best_lap is None and lap_nums:
         best_lap = lap_nums[0]
 
-    # --- Color scheme ---
-    # Best lap = bright green, others colored by lap number
+    # The best lap stands out, the others go from dark to light in driving order
     n_laps = len(lap_nums)
-    cmap = plt.cm.coolwarm
-    lap_colors = {}
-    for i, lap_num in enumerate(lap_nums):
-        if lap_num == best_lap:
-            lap_colors[lap_num] = '#00FF66'  # Bright green
-        else:
-            lap_colors[lap_num] = cmap(i / max(n_laps - 1, 1))
+    lap_colors = dict(zip(lap_nums, theme.laps(n_laps)))
+    lap_colors[best_lap] = theme.YOU
 
     # --- Create figure ---
     # Main channels + consistency subplot for each
@@ -139,8 +138,7 @@ def generate_lap_analysis(session_dir, include_all=False):
         return None
 
     # Each channel gets 2 rows: main plot (3 units) + consistency band (1 unit)
-    fig = plt.figure(figsize=(18, 3.5 * n_channels))
-    fig.patch.set_facecolor('#1a1a2e')
+    fig = theme.figure(plt.figure(figsize=(18, 3.5 * n_channels)))
 
     gs = GridSpec(n_channels * 2, 1, height_ratios=[3, 1] * n_channels,
                   hspace=0.08)
@@ -149,13 +147,8 @@ def generate_lap_analysis(session_dir, include_all=False):
         ax_main = fig.add_subplot(gs[ch_idx * 2])
         ax_band = fig.add_subplot(gs[ch_idx * 2 + 1], sharex=ax_main)
 
-        # Style axes
         for ax in [ax_main, ax_band]:
-            ax.set_facecolor('#16213e')
-            ax.tick_params(colors='white', labelsize=8)
-            ax.grid(True, alpha=0.15, color='white')
-            for spine in ax.spines.values():
-                spine.set_color('#333333')
+            theme.axes(ax)
 
         # --- Main overlay plot ---
         for lap_num, curve in curves.items():
@@ -168,14 +161,7 @@ def generate_lap_analysis(session_dir, include_all=False):
             zorder = 10 if is_best else 1
 
             # Label with lap time if available
-            lt = lap_times.get(lap_num)
-            label = labels[lap_num]
-            if lt:
-                mins = int(lt // 60)
-                secs = lt % 60
-                label += f' ({mins}:{secs:05.2f})'
-            if is_best:
-                label += ' BEST'
+            label = theme.lap(labels[lap_num], lap_times.get(lap_num), *['beste Runde'] * is_best)
 
             ax_main.plot(pcts, vals, color=color, linewidth=lw,
                         alpha=alpha, zorder=zorder, label=label)
@@ -185,15 +171,11 @@ def generate_lap_analysis(session_dir, include_all=False):
 
         # Y label
         unit_str = f' [{unit}]' if unit else ''
-        ax_main.set_ylabel(f'{name}{unit_str}', color='white', fontsize=10,
-                          fontweight='bold')
+        ax_main.set_ylabel(f'{name}{unit_str}', fontsize=10)
 
         # Legend (compact, outside)
         if ch_idx == 0:
-            leg = ax_main.legend(loc='upper right', fontsize=7,
-                                ncol=min(n_laps, 5),
-                                facecolor='#1a1a2e', edgecolor='#333333',
-                                labelcolor='white')
+            _legend(ax_main, n_laps)
 
         # Hide x labels on main plot (shared with band below)
         ax_main.tick_params(labelbottom=False)
@@ -205,13 +187,10 @@ def generate_lap_analysis(session_dir, include_all=False):
 
             # Plot standard deviation as colored band
             ax_band.fill_between(band_pcts, 0, std_vals,
-                                color='#ff4444', alpha=0.4)
-            ax_band.plot(band_pcts, std_vals, color='#ff6666',
-                        linewidth=0.8, alpha=0.8)
-            ax_band.fill_between(band_pcts, std_vals, std_vals * 0,
-                                alpha=0.1, color='white')
+                                color=theme.OTHER, alpha=0.35, linewidth=0)
+            ax_band.plot(band_pcts, std_vals, color=theme.OTHER, linewidth=0.8)
 
-            ax_band.set_ylabel('StdDev', color='#888888', fontsize=8)
+            ax_band.set_ylabel('Streuung', fontsize=8)
             ax_band.set_ylim(bottom=0)
 
             # Mark high-inconsistency zones, the worst 15 % of the track
@@ -222,23 +201,21 @@ def generate_lap_analysis(session_dir, include_all=False):
             if any(high_std_mask):
                 ax_band.fill_between(common_pcts, 0, std_vals,
                                     where=high_std_mask,
-                                    color='#ff0000', alpha=0.3)
+                                    color=theme.LOSS, alpha=0.8, linewidth=0)
         else:
-            ax_band.set_ylabel('StdDev', color='#888888', fontsize=8)
-            ax_band.text(50, 0.5, 'Nicht genug Runden fuer Varianz',
-                        color='#555555', ha='center', fontsize=8,
+            ax_band.set_ylabel('Streuung', fontsize=8)
+            ax_band.text(0.5, 0.5, 'Zu wenige Runden für eine Streuung',
+                        color=theme.MUTED, ha='center', fontsize=8,
                         transform=ax_band.transAxes)
 
         # X label only on bottom
         if ch_idx == n_channels - 1:
-            ax_band.set_xlabel('Streckenposition [%]', color='white',
-                             fontsize=11)
+            ax_band.set_xlabel('Position auf der Strecke in %', fontsize=11)
         else:
             ax_band.tick_params(labelbottom=False)
 
     # --- Title ---
-    fig.suptitle('Rundenanalyse - Alle Runden im Vergleich',
-                 color='white', fontsize=16, fontweight='bold', y=0.995)
+    fig.suptitle('Alle Runden im Vergleich', color=theme.INK, fontsize=16, y=0.9)
 
     # Save
     output_path = os.path.join(session_dir, 'lap_analysis.png')
@@ -344,18 +321,14 @@ def _generate_delta_plot(session_dir, valid_laps, lap_nums, best_lap,
 
     fig, axes = plt.subplots(len(delta_channels), 1, figsize=(18, 3 * len(delta_channels)),
                               sharex=True)
-    fig.patch.set_facecolor('#1a1a2e')
+    theme.figure(fig)
 
     if len(delta_channels) == 1:
         axes = [axes]
 
     for ch_idx, (col, name, unit) in enumerate(delta_channels):
         ax = axes[ch_idx]
-        ax.set_facecolor('#16213e')
-        ax.tick_params(colors='white', labelsize=8)
-        ax.grid(True, alpha=0.15, color='white')
-        for spine in ax.spines.values():
-            spine.set_color('#333333')
+        theme.axes(ax)
 
         if col not in best_data:
             continue
@@ -375,41 +348,21 @@ def _generate_delta_plot(session_dir, valid_laps, lap_nums, best_lap,
             vals_aligned = np.interp(best_pcts, pcts, vals, left=np.nan, right=np.nan)
             delta = vals_aligned - best_vals
 
-            color = lap_colors[lap_num]
-            lt = lap_times.get(lap_num)
-            label = labels[lap_num]
-            if lt:
-                mins = int(lt // 60)
-                secs = lt % 60
-                label += f' ({mins}:{secs:05.2f})'
-
-            ax.plot(best_pcts, delta, color=color, linewidth=1.0,
-                   alpha=0.7, label=label)
+            ax.plot(best_pcts, delta, color=lap_colors[lap_num], linewidth=1.0,
+                   alpha=0.7, label=theme.lap(labels[lap_num], lap_times.get(lap_num)))
 
         # Zero line (= best lap)
-        ax.axhline(y=0, color='#00FF66', linewidth=1.5, linestyle='--',
-                   alpha=0.8, label=f'Best ({labels[best_lap]})')
+        ax.axhline(y=0, color=theme.YOU, linewidth=1.5,
+                   label=theme.lap(labels[best_lap], None, 'beste Runde'))
 
-        # Color zones: green above 0 (faster than best = shouldn't happen much for speed)
-        # For speed: positive delta = faster than best in that spot
-        ax.fill_between(best_pcts, 0, ax.get_ylim()[1] if ax.get_ylim()[1] > 0 else 10,
-                        alpha=0.03, color='green')
-        ax.fill_between(best_pcts, ax.get_ylim()[0] if ax.get_ylim()[0] < 0 else -10, 0,
-                        alpha=0.03, color='red')
-
-        ax.set_ylabel(f'{name} [{unit}]', color='white', fontsize=10,
-                      fontweight='bold')
+        ax.set_ylabel(f'{name} [{unit}]', fontsize=10)
 
         if ch_idx == 0:
-            ax.legend(loc='upper right', fontsize=7,
-                     ncol=min(len(lap_nums), 5),
-                     facecolor='#1a1a2e', edgecolor='#333333',
-                     labelcolor='white')
+            _legend(ax, len(lap_nums))
 
-    axes[-1].set_xlabel('Streckenposition [%]', color='white', fontsize=11)
+    axes[-1].set_xlabel('Position auf der Strecke in %', fontsize=11)
 
-    fig.suptitle(f'Delta zur besten Runde ({labels[best_lap]})',
-                 color='white', fontsize=16, fontweight='bold', y=0.995)
+    fig.suptitle(f'Unterschied zur besten Runde, {labels[best_lap]}', color=theme.INK, fontsize=16, y=0.93)
 
     output_path = os.path.join(session_dir, 'lap_delta_analysis.png')
     plt.savefig(output_path, dpi=150, facecolor=fig.get_facecolor(),

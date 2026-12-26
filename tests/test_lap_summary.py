@@ -191,7 +191,7 @@ def test_places_belong_to_the_lap_they_were_reached_in(record, figure):
     assert column(rows, 'PositionChange') == ['0'] * 4 + ['2', '-1', '0', '-4', '1', '1', '0', '0']
     assert [lap[2] for lap in text.laps()] == ['P3', 'P4', 'P4', 'P8', 'P7', 'P6']
     assert text.moves() == ['P5', 'P6', '1 Plaetze verloren', '4', '5', '-1']
-    assert figure()[1:] == [[5, 3, 4, 4, 8, 7, 6], ['P3', 'Start P5', 'Finish P6']]
+    assert figure()[1:] == [[5, 3, 4, 4, 8, 7, 6], ['P3', 'Start P5', 'Ziel P6']]
 
 
 @pytest.mark.parametrize('grid', [None, [3, 0, 1]])  # nothing known, or not of this car
@@ -349,7 +349,7 @@ def test_place_by_best_lap_time_is_no_overtaking(record, figure):
     rows, text = record(practice(), 'Practice')
     assert column(rows, 'Position') == ['', '', '6', '2', '2', '2', '2']
     assert text.moves() == ['--', 'P2', '--', '0', '0', '+0']
-    assert figure() == [[1, 2, 3, 5], [6, 2, 2, 2], ['P2', 'Finish P2']]
+    assert figure() == [[1, 2, 3, 5], [6, 2, 2, 2], ['P2', 'Ziel P2']]
 
 
 def test_laps_without_any_place_still_count(record):
@@ -379,7 +379,7 @@ def test_no_lap_to_tell_the_times_of(record):
 def test_date_is_the_begin_of_the_recording(record, figure):
     _, text = record(RACE)
     assert text['Datum'] == '02.01.2026 23:50'
-    title = session_summary.plt.gcf().axes[0].get_title()
+    title = session_summary.plt.gcf().axes[0].get_title(loc='left')
     assert title.endswith('02.01.2026')
 
 

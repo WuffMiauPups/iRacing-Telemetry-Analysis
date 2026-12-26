@@ -10,9 +10,10 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, Q
                                QSlider, QLabel, QApplication)
 
 from engineer.strategy.driver import REPLAY, LIMIT, empty
+from gui.style import font, text
+from telemetry.theme import BG, FIGURES, FONT, INK, LINE, MUTED as DIM, OTHER as BLUE, PANEL, RAISED, WARN, YOU, mix
 
-INK, DIM, LIME, BLUE, WARN = '#f2f6fc','#a2b3c9','#c0f55b','#69ceff','#ffbf69'
-BG, PANEL = '#0d1117','#151e29'
+ALERT = mix(WARN,PANEL,.16)
 NOTES = dict(waiting='Warte auf Renntelemetrie',missing='Daten fehlen',stale='Daten veraltet',
              pit='Boxengasse',tyres='Reifenservice ohne Referenz',no_service='Kein Tankservice',
              repair='Pflichtreparatur  ·  Dauer offen, keine Prognose',
@@ -20,7 +21,7 @@ NOTES = dict(waiting='Warte auf Renntelemetrie',missing='Daten fehlen',stale='Da
              black='Black Flag  ·  Art der Strafe offen, keine Prognose',
              disqualified='Disqualifiziert  ·  keine Prognose',
              over='Kein Stopp mehr  ·  danach bliebe keine Runde',
-             finish='Zielflagge',unsupported='Monza GP  ·  Ferrari 296 GT3',
+             finish='Zielflagge',unsupported='Bisher nur für Monza mit dem Ferrari 296 GT3',
              replay_missing='Replay nicht gefunden',running='Sammle Abschnittszeiten')
 
 
@@ -54,8 +55,8 @@ class Board(QWidget):
             self.track = []
 
     def transform_size(self):
-        scale = min(self.width()/1200,self.height()/650)
-        return scale,(self.width()-1200*scale)/2,(self.height()-650*scale)/2
+        scale = min(self.width()/1180,self.height()/632)  # the panels reach from 10 to 1190 and from 8 to 640
+        return scale,(self.width()-1200*scale)/2,-8*scale
 
     def mousePressEvent(self,event):
         scale,x,y = self.transform_size()
@@ -78,10 +79,7 @@ class Board(QWidget):
             p.drawRoundedRect(QRectF(x,y,w,h),r,r)
 
         def label(x,y,s,size=16,color=INK,bold=True,align='left',width=330):
-            font = QFont('Segoe UI')
-            font.setPixelSize(size)
-            font.setWeight(QFont.Bold if bold else QFont.Medium)
-            p.setFont(font)
+            p.setFont(font(size,QFont.DemiBold if bold else QFont.Normal,FIGURES if bold else FONT))
             p.setPen(QColor(color))
             alignment = {'left':Qt.AlignLeft,'right':Qt.AlignRight,'center':Qt.AlignHCenter}[align]
             left = x if align=='left' else x-width if align=='right' else x-width/2
@@ -92,18 +90,19 @@ class Board(QWidget):
         selected = min(self.selected,len(plans)-1)  # the list gets shorter towards the end of the race
         plan = plans[selected] if plans else None
         rect(10,8,1180,72,PANEL)
-        color = BLUE if self.replay else LIME
-        rect(28,26,96,36,'#20384b' if self.replay else '#253832',7)
-        label(76,43,'REPLAY' if self.replay else 'LIVE',16,color,True,'center')
-        label(143,43,'MONZA   /   GT3',23)
-        label(415,43,'#'+f.get('own','—'),24,DIM)
-        for x,title,datum in [(543,'KLASSE','P'+str(f.get('pos') or '—')),
-                              (747,'RUNDE',f.get('lap','—')),(948,'RESTZEIT',clock(f.get('remaining')))]:
+        color = BLUE if self.replay else YOU
+        rect(28,26,96,36,mix(color,PANEL,.2),8)
+        label(76,43,'Replay' if self.replay else 'Live',16,color,True,'center')
+        label(143,43,'Monza   /   GT3',23)
+        own = '#'+f['own'] if f.get('own') else '—'
+        label(415,43,own,24,DIM)
+        for x,title,datum in [(543,'Klasse',f"P{f['pos']}" if f.get('pos') else '—'),
+                              (747,'Runde',f.get('lap','—')),(948,'Restzeit',clock(f.get('remaining')))]:
             label(x,44,title,14,DIM)
             label(x+87,42,datum,31)
         rect(10,94,340,315,PANEL)
-        label(31,126,'AUF DER STRECKE',16,DIM)
-        for key,y,title in [('front',182,'VORN'),('back',327,'HINTEN')]:
+        label(31,126,'Auf der Strecke',16,DIM)
+        for key,y,title in [('front',182,'Vorn'),('back',327,'Hinten')]:
             pair = f.get(key)
             label(32,y,title,14,DIM)
             label(116,y,'#'+pair[0] if pair else '—',24)
@@ -112,21 +111,22 @@ class Board(QWidget):
         for key,y in [('beside_front',206),('beside_back',301)]:
             if f.get(key):
                 label(116,y,'#'+f[key][0]+(' an der Boxengasse' if f[key][1]=='pit' else ' neben der Strecke'),14,WARN,width=220)
-        rect(27,217,306,70,'#253133',9)
-        rect(27,217,5,70,LIME,2)
-        label(47,251,'#'+f.get('own','—'),30,LIME)
-        label(309,251,'DU',18,LIME,True,'right')
-        label(31,380,str(f.get('missing','—'))+' Gegner ohne Position',16,WARN,False)
+        rect(27,217,306,70,mix(YOU,PANEL,.13),9)
+        rect(27,217,5,70,YOU,2)
+        label(47,251,own,30,YOU)
+        label(309,251,'Du',18,YOU,True,'right')
+        if f.get('missing'):
+            label(31,380,str(f['missing'])+' Gegner ohne Position',16,WARN,False)
         rect(364,94,826,315,PANEL)
-        label(384,125,'BOXENFENSTER',17)
+        label(384,125,'Boxenfenster',17)
         review = f.get('review')
         if f.get('yellow') if plans else review and review.get('yellow'):
-            rect(526,106,262,37,'#403328',7)
-            label(657,124,'GELB  ·  NICHT EINGERECHNET',15,WARN,True,'center',250)
-        label(1168,125,'VORN     /     HINTEN' if f.get('review') else 'OHNE GEGNERSTOPPS   /   100 m NACH AUSFAHRT',14,BLUE,True,'right',520)
+            rect(526,106,262,37,ALERT,7)
+            label(657,124,'Gelb, nicht eingerechnet',15,WARN,True,'center',250)
+        label(1168,125,'Vorn     /     Hinten' if f.get('review') else 'Ohne Stopps der Gegner, 100 m nach der Ausfahrt',14,BLUE,True,'right',520)
         if review and not plans:
             previous = review['plan']
-            label(389,181,'R'+str(previous['lap'])+'   /   PROGNOSE',16,DIM)
+            label(389,181,'R'+str(previous['lap'])+'   /   Prognose',16,DIM)
             label(683,181,gap(previous['front']),21)
             label(945,181,gap(previous['back']),21)
             for j,name in enumerate(('B','C')):
@@ -142,17 +142,17 @@ class Board(QWidget):
         elif not plans:
             label(772,251,NOTES.get(f['status'],'—'),26,DIM,True,'center',780)
         else:
-            for x,s in [(386,'STOPP'),(509,'KLASSE'),(667,'VORN'),(841,'HINTEN'),(1048,'REST AN LINIE')]:
+            for x,s in [(386,'Stopp'),(509,'Klasse'),(667,'Vorn'),(841,'Hinten'),(1048,'Rest an der Linie')]:
                 label(x,154,s,13,DIM)
         for i,row in enumerate(plans):
             y = 167+i*83
             if i==selected:
-                rect(377,y,800,72,'#203448',8)
-                rect(377,y,4,72,BLUE,2)
+                rect(377,y,800,72,RAISED,8)
+                rect(377,y+12,4,48,YOU,2)
             elif i:
-                rect(387,y-5,775,1,'#2a3848',0)
+                rect(387,y-5,775,1,LINE,0)
             a,b = row['rank']
-            label(390,y+34,'R'+str(row['lap']),27,BLUE if i==selected else INK)
+            label(390,y+34,'R'+str(row['lap']),27,YOU if i==selected else INK)
             label(508,y+34,'P'+str(a)+(f'–{b}' if b!=a else ''),23)
             for x,side in [(667,'front'),(841,'back')]:
                 pair = row[side]
@@ -162,7 +162,7 @@ class Board(QWidget):
             low = left is not None and f.get('use') and left < f['use']
             label(1161,y+34,value(left,2,' l'),23,WARN if low else INK,True,'right')
         rect(10,423,340,217,PANEL)
-        label(31,454,'KRAFTSTOFF',16,DIM)
+        label(31,454,'Kraftstoff',16,DIM)
         label(31,506,value(f.get('fuel'),2,' l'),40)
         fuel,use = f.get('fuel'),f.get('use')
         label(326,508,value(fuel/use if use and fuel is not None else None,1,' R'),24,BLUE,True,'right')
@@ -178,9 +178,9 @@ class Board(QWidget):
                 (route.lineTo if i else route.moveTo)(at(x,y))
             route.closeSubpath()
             p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(QColor('#566b83'),5,Qt.SolidLine,Qt.RoundCap,Qt.RoundJoin))
+            p.setPen(QPen(QColor('#454b52'),5,Qt.SolidLine,Qt.RoundCap,Qt.RoundJoin))
             p.drawPath(route)
-            for fraction,c,name in [(.075,BLUE,'B'),(.14458,BLUE,'C'),(f.get('share'),LIME,'')]:
+            for fraction,c,name in [(.075,BLUE,'B'),(.14458,BLUE,'C'),(f.get('share'),YOU,'')]:
                 if fraction is None:
                     continue
                 _,x,y = min(self.track,key=lambda a:abs(a[0]-fraction))
@@ -189,14 +189,14 @@ class Board(QWidget):
                 if name:
                     label(v.x()-23,v.y(),name,15,c)
         if review and not plans:
-            label(585,466,'BOXENGASSE' if f['status']=='pit' else 'RÜCKKEHR',18,BLUE)
+            label(585,466,'Boxengasse' if f['status']=='pit' else 'Rückkehr',18,BLUE)
             label(585,525,'Beobachtungsliste vor dem Stopp',19,DIM,True,width=520)
             for j,name in enumerate(('B','C')):
                 label(585+j*277,585,name+'   '+'  '.join('#'+n for n in review['plan']['top_'+name.lower()]),20)
         elif plan:
-            label(585,457,'VERKEHR   /   R'+str(plan['lap']),17)
-            rect(947,439,224,37,'#403328',7)
-            label(1059,457,'UNSICHER  ·  '+str(plan['unknown'])+' OFFEN',15,WARN,True,'center')
+            label(585,457,'Verkehr   /   R'+str(plan['lap']),17)
+            rect(947,439,224,37,ALERT,7)
+            label(1059,457,'Unsicher, '+str(plan['unknown'])+' offen',15,WARN,True,'center')
             for tag,key,y in [('B    100 m','top_b',515),('C    500 m','top_c',564)]:
                 label(585,y,tag,17,BLUE)
                 for j,number in enumerate(plan[key]):
@@ -220,15 +220,22 @@ class StrategyTab(QWidget):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.advance)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12,6,12,10)
+        layout.setContentsMargins(24,18,24,18)
+        layout.setSpacing(10)
+        head = QHBoxLayout()
+        head.addWidget(text('Strategie','title'))
+        head.addSpacing(16)
+        head.addWidget(text('Boxenstopps, Abstände und Kraftstoff im Rennen','muted'),1)
+        self.source = QComboBox()
+        self.source.addItems(['Live','Monza, Beispielrennen'])
+        self.source.setMinimumWidth(190)
+        self.source.setCurrentIndex(int(offline))
+        self.source.setEnabled(not offline)
+        head.addWidget(self.source)
+        layout.addLayout(head)
         layout.addWidget(self.board,1)
         controls = QHBoxLayout()
         layout.addLayout(controls)
-        self.source = QComboBox()
-        self.source.addItems(['Live','Monza · Replay'])
-        self.source.setCurrentIndex(int(offline))
-        self.source.setEnabled(not offline)
-        controls.addWidget(self.source)
         self.play = QPushButton('Start')
         self.play.setMinimumWidth(75)
         self.play.clicked.connect(self.toggle)
@@ -356,7 +363,7 @@ def main():
     app = QApplication(sys.argv)
     if app.platformName()=='offscreen':
         from PySide6.QtGui import QFontDatabase
-        for font in ['segoeui','segoeuib','seguisb']:
+        for font in ['segoeui','segoeuib','seguisb','bahnschrift']:
             QFontDatabase.addApplicationFont('C:/Windows/Fonts/'+font+'.ttf')
     apply_theme()
     tab = StrategyTab(offline=True)
