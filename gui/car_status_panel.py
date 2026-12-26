@@ -1,42 +1,15 @@
-"""CarStatusPanel — live RPM / Oil / Water / Voltage readouts with
-threshold coloring. Sits below the track map on the Live tab.
+"""The car's own readings below the map: engine speed, oil, water and voltage.
 
-Thresholds are fixed (not car-specific) — generic Formula-car ranges:
-  RPM:       green <85% of redline, yellow 85–95%, red >95%
-  OilTemp:   green <110°C,        yellow 110–130, red >130
-  WaterTemp: green <95°C,         yellow 95–110,  red >110
-  Voltage:   green >12.5V,        yellow 12.0–12.5, red <12.0
+They stay quiet as long as all is well. The limits are the same for every car:
+  Drehzahl:  yellow above 85 % of the redline, red above 95 %
+  Öl:        yellow above 110 °C, red above 130 °C
+  Wasser:    yellow above 95 °C, red above 110 °C
+  Spannung:  yellow below 12,5 V, red below 12,0 V
 """
-
-from PySide6.QtWidgets import QFrame, QGridLayout, QLabel
 from PySide6.QtCore import Slot
+from PySide6.QtWidgets import QFrame, QHBoxLayout
 
-from gui.style import dec
-
-
-QSS = """
-QFrame#CarStatusPanel {
-    border: 1px solid #2b3541;
-    background: #151b23;
-    border-radius: 8px;
-}
-QLabel[role="caption"] {
-    color: #a7b6c8;
-    font-size: 12px;
-    font-weight: bold;
-    letter-spacing: 1.5px;
-}
-QLabel[role="value"] {
-    color: #ffffff;
-    font-size: 26px;
-    font-weight: bold;
-    font-family: Consolas, monospace;
-}
-QLabel[role="value"][level="ok"]   { color: #c0f55b; }
-QLabel[role="value"][level="warn"] { color: #f5d06a; }
-QLabel[role="value"][level="bad"]  { color: #ff6b6b; }
-QLabel[role="value"][level="none"] { color: #8190a3; }
-"""
+from gui.style import dec, reading, restyle
 
 
 def _rpm_level(rpm, redline):
@@ -80,62 +53,23 @@ def _voltage_level(v):
 class CarStatusPanel(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setObjectName("CarStatusPanel")
-        self.setStyleSheet(QSS)
-
-        grid = QGridLayout(self)
-        grid.setContentsMargins(16, 10, 16, 12)
-        grid.setHorizontalSpacing(28)
-        grid.setVerticalSpacing(4)
-
+        self.setObjectName("card")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(18, 10, 18, 12)
         self._value_labels = {}
-
-        for col, (key, caption) in enumerate((
-            ('rpm',     'RPM'),
-            ('oil',     'OIL °C'),
-            ('water',   'WATER °C'),
-            ('voltage', 'VOLT'),
-        )):
-            cap = QLabel(caption)
-            cap.setProperty('role', 'caption')
-            val = QLabel('—')
-            val.setProperty('role', 'value')
-            val.setProperty('level', 'none')
-            grid.addWidget(cap, 0, col)
-            grid.addWidget(val, 1, col)
-            self._value_labels[key] = val
-
-    def _set_level(self, label, level):
-        if label.property('level') != level:
-            label.setProperty('level', level)
-            label.style().unpolish(label)
-            label.style().polish(label)
+        for key, title in (('rpm', 'Drehzahl'), ('oil', 'Öl in °C'), ('water', 'Wasser in °C'),
+                           ('voltage', 'Spannung in V')):
+            box, self._value_labels[key] = reading(title, 24)
+            row.addLayout(box, 1)
 
     @Slot(dict)
     def update_snapshot(self, snapshot):
         cs = snapshot.get('car_status') or {}
-        rpm = cs.get('rpm')
-        oil = cs.get('oil_temp')
-        water = cs.get('water_temp')
-        volt = cs.get('voltage')
-        redline = cs.get('rpm_redline')
-
-        # RPM
-        lbl = self._value_labels['rpm']
-        lbl.setText(f"{int(rpm)}" if rpm is not None else '—')
-        self._set_level(lbl, _rpm_level(rpm, redline))
-
-        # Oil
-        lbl = self._value_labels['oil']
-        lbl.setText(f"{oil:.0f}" if oil is not None else '—')
-        self._set_level(lbl, _temp_level(oil, 110, 130))
-
-        # Water
-        lbl = self._value_labels['water']
-        lbl.setText(f"{water:.0f}" if water is not None else '—')
-        self._set_level(lbl, _temp_level(water, 95, 110))
-
-        # Voltage
-        lbl = self._value_labels['voltage']
-        lbl.setText(dec(volt, ".1f") if volt is not None else '—')
-        self._set_level(lbl, _voltage_level(volt))
+        rpm, oil, water, volt = (cs.get(k) for k in ('rpm', 'oil_temp', 'water_temp', 'voltage'))
+        for key, value, spec, level in (('rpm', rpm, '.0f', _rpm_level(rpm, cs.get('rpm_redline'))),
+                                        ('oil', oil, '.0f', _temp_level(oil, 110, 130)),
+                                        ('water', water, '.0f', _temp_level(water, 95, 110)),
+                                        ('voltage', volt, '.1f', _voltage_level(volt))):
+            label = self._value_labels[key]
+            label.setText('—' if value is None else dec(value, spec))
+            restyle(label, 'level', level)

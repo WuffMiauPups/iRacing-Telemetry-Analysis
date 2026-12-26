@@ -52,7 +52,7 @@ def test_two_sessions_and_a_start_away_from_the_line(tmp_path):
     # every change of the counter stays a row: the one-tick start, the out lap,
     # the whole lap, the jump to the race (27 to 30 l, clamped), the one-tick
     # start, the grid (30 - 29.9), the lap from the grid (29.9 - 28.5), two laps
-    assert column == ['0.0', '1.0', '2.0', '0', '0.0', '0.1', '1.4', '1.5', '1.6']
+    assert column == ['0.0', '1.0', '2.0', '0.0', '0.0', '0.1', '1.4', '1.5', '1.6']
 
 
 def test_new_session_starts_empty(tmp_path):

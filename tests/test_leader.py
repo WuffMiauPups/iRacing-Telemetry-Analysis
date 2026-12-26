@@ -9,7 +9,7 @@ from tests.test_fuel_replay import HZ, recording
 
 CARS = 4
 WITH_CARS = {**LAYOUT, 'PlayerCarIdx': ('i', 1), 'CarIdxPosition': ('i', CARS), 'CarIdxLapDistPct': ('f', CARS),
-             'CarIdxOnPitRoad': ('?', CARS)}
+             'CarIdxOnPitRoad': ('?', CARS), 'CarIdxLapCompleted': ('i', CARS)}
 
 
 def race(ahead, lap=200, first=2, own=0):
@@ -20,25 +20,31 @@ def race(ahead, lap=200, first=2, own=0):
     share[:, 2] = (np.arange(count) - (250 - ahead)) % lap / lap
     share[:, 1] = (np.arange(count) - 137) % 190 / 190
     share[:, own] = data['LapDistPct']
+    # The own car is over the line at 50, 250, 450 and so on, the leader as often.
+    completed = np.zeros((count, CARS), int)
+    completed[:, own] = (np.arange(count) - 50) // 200
+    completed[:, 2] = (np.arange(count) - (250 - ahead)) // lap + 1
+    completed[:, 1] = (np.arange(count) - 137) // 190
     position = np.zeros((count, CARS), int)
     position[:, [2, 0, 1]] = 1, 2, 3
     if first != 2:
         position[:, [2, first]] = 2, 1
     return {**data, 'PlayerCarIdx': np.full(count, own), 'CarIdxPosition': position, 'CarIdxLapDistPct': share,
-            'CarIdxOnPitRoad': np.zeros((count, CARS), bool)}
+            'CarIdxOnPitRoad': np.zeros((count, CARS), bool), 'CarIdxLapCompleted': completed}
 
 
 def advice(data, upto=250, layout=WITH_CARS, tank=30.0, refuel=True):
     return fed(data, upto=upto, layout=layout).advice(upto / HZ, tank, 0.0, refuel)
 
 
-def finish(data, upto, remaining):
+def finish(data, upto, remaining, limit=32767):
     leader = Leader(HZ)
     for n, tick in ticks(data, WITH_CARS):
         if n > upto:
             break
         leader.feed(tick)
-    return leader.finish(remaining)
+    found = leader.finish(remaining, limit)
+    return found and found[1]
 
 
 @pytest.mark.parametrize('ahead, laps, longer', [
@@ -48,9 +54,50 @@ def finish(data, upto, remaining):
 def test_a_leader_who_comes_over_the_line_before_the_clock_runs_out_makes_it_a_lap_more(ahead, laps, longer):
     found = advice(race(ahead), upto=450)
     assert (found['lap'], found['laps_left'], found['leader']) == (2, laps, longer)
-    # 22 l in the tank, 2 l a lap.
+    # 26 l in the tank, 2 l a lap.
     assert found['plan']['rest'] == pytest.approx(26.0 - 2 * laps, abs=1e-4)
     assert found['extra']['rest'] == pytest.approx(24.0 - 2 * laps, abs=1e-4)
+
+
+def test_a_leader_who_is_overtaken_makes_no_lap_more():
+    # 2 s ahead with laps of 22 s: he ends the lap the own car has ended 10 s before. By then the own car
+    # leads, and the race is over with its own line.
+    data = race(20, lap=220)
+    data['CarIdxLapDistPct'][:, 2] = (np.arange(len(data['SessionTick'])) - 430) % 220 / 220
+    data['CarIdxLapCompleted'][:, 2] = (np.arange(len(data['SessionTick'])) - 430) // 220 + 2
+    assert finish(data, 450, 115.0) == pytest.approx(130.0)
+    found = advice(data, upto=450)
+    assert (found['laps_left'], found['leader']) == (6, False)
+    # A lap further on he has lapped the own car. It is over the line before him, and has a lap to go.
+    data['CarIdxLapCompleted'][:, 2] += 1
+    found = advice(data, upto=450)
+    assert (found['laps_left'], found['leader']) == (7, True)
+
+
+def test_a_leader_a_lap_ahead_who_is_in_first_ends_the_race():
+    # He is over the line after 116 s, once the clock has run out, and the own car after 120 s.
+    data = race(40)
+    data['CarIdxLapCompleted'][:, 2] += 1
+    found = advice(data, upto=450)
+    assert (found['laps_left'], found['leader']) == (6, False)
+
+
+def test_the_leader_ends_a_race_over_laps_with_the_last_of_them():
+    # 6 s ahead with 20 s a lap: his fourth lap from now ends in 74 s, his second in 34 s.
+    assert finish(race(60), 450, 604800.0, 4) == pytest.approx(74.0)
+    assert finish(race(60), 450, 30.0, 4) == pytest.approx(34.0)
+
+
+@pytest.mark.parametrize('lap, laps, longer', [(200, 6, False), (220, 7, True)])
+def test_a_lapped_car_that_gets_past_the_leader_has_a_lap_more_to_go(lap, laps, longer):
+    # The leader is a lap and 2 s ahead with six laps to go, the own car drives six in 120 s. With 20 s a lap
+    # his take 118 s, and he ends the race before that. With 22 s they take 130 s: the own car is past him by then.
+    data, count = race(20, lap=lap), np.arange(1800)
+    data['CarIdxLapDistPct'][:, 2] = (count - 430) % lap / lap
+    data['CarIdxLapCompleted'][:, 2] = (count - 430) // lap + 3
+    data['SessionTimeRemain'][:], data['SessionLapsRemainEx'][:] = 604800, 6
+    found = advice(data, upto=450)
+    assert (found['laps_left'], found['leader']) == (laps, longer)
 
 
 def test_the_leader_is_taken_from_the_line_the_forecast_is_from():
@@ -121,6 +168,44 @@ def test_a_stop_to_come_keeps_the_laps_of_the_own_car():
         assert (found['laps_left'], found['leader']) == (laps, laps == 7)
 
 
+def test_a_reserve_the_fuel_does_not_leave_means_a_stop_to_come():
+    # 12.5 l in the tank for six laps of 2 l each.
+    data = race(60)
+    data['FuelLevel'] = data['FuelLevel'] - np.float32(13.5)
+    for reserve, refuel, laps in ((0.0, True, 7), (1.0, True, 6), (1.0, None, 6), (1.0, False, 7)):
+        found = fed(data, upto=450, layout=WITH_CARS).advice(45.0, 30.0, reserve, refuel)
+        assert (found['laps_left'], found['leader']) == (laps, laps == 7)
+
+
+def test_a_line_crossed_on_pit_road_keeps_the_laps_of_the_own_car():
+    # How long the stop still takes that is being made there is not known.
+    data = race(60)
+    data['OnPitRoad'][440:460] = True
+    assert (advice(data, 450)['laps_left'], advice(data, 450)['leader']) == (6, False)
+    # The lap out of the pits ends on the track.
+    assert (advice(data, 650)['laps_left'], advice(data, 650)['leader']) == (6, True)
+
+
+@pytest.mark.parametrize('below', [[-.00002], np.linspace(-.0034, -.0004, 10)])
+def test_a_position_a_little_below_zero_is_behind_the_line(below):
+    # The sim gives such a position to some cars right behind the line: mostly for one tick, in the pit
+    # lane of a short oval for up to eleven.
+    data = race(60)
+    for line in (190, 390, 590):
+        data['CarIdxLapDistPct'][line:line + len(below), 2] = below
+    assert finish(data, 450, 115.0) == pytest.approx(134.0)
+    assert finish(data, 650, 95.0) == pytest.approx(114.0)
+    data['CarIdxLapDistPct'][390, 2] = -1         # that is out of sight
+    assert finish(data, 450, 115.0) is None
+
+
+def test_out_of_sight_for_a_tick_right_before_the_line_is_no_crossing():
+    data = race(60)
+    data['CarIdxLapDistPct'][385, 2] = -1
+    assert finish(data, 450, 115.0) is None       # there was no whole lap before
+    assert finish(data, 650, 95.0) == pytest.approx(114.0)
+
+
 def without(data, start, end):
     keep = np.ones(len(data['SessionTick']), bool)
     keep[start:end] = False
@@ -155,15 +240,15 @@ def test_a_race_started_again_forgets_the_laps_of_the_one_before():
     data = race(60)
     data['SessionState'][460:470] = 2             # after its whole lap from 190 to 390
     found = fed(data, upto=640, layout=WITH_CARS)
-    assert found.leader.finish(100.0) is None     # over the line once since, at 590
+    assert found.leader.finish(100.0, 32767) is None     # over the line once since, at 590
 
 
 def test_a_race_started_again_before_the_own_car_was_on_track():
     data = race(60)
     data['SessionState'][460:470] = 2
     data['IsOnTrack'] = np.zeros(len(data['SessionTick']), bool)
-    assert fed(data, upto=450, layout=WITH_CARS).leader.finish(115.0) == pytest.approx(134.0)
-    assert fed(data, upto=640, layout=WITH_CARS).leader.finish(100.0) is None
+    assert fed(data, upto=450, layout=WITH_CARS).leader.finish(115.0, 32767) == (7, pytest.approx(134.0))
+    assert fed(data, upto=640, layout=WITH_CARS).leader.finish(100.0, 32767) is None
 
 
 def test_fuel_for_all_laps_but_the_one_of_the_leader():
@@ -179,4 +264,4 @@ def test_a_new_session_starts_with_no_leader():
     data['SessionNum'][460:] = 1
     found = fed(data, upto=640, layout=WITH_CARS)
     # Since then the leader was over the line once, at 590.
-    assert found.leader.finish(100.0) is None
+    assert found.leader.finish(100.0, 32767) is None

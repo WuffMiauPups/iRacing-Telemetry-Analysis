@@ -1,13 +1,14 @@
 """PySide6 unified GUI entry point.
 
-Launches a QMainWindow with six tabs:
-  - Strategy: read-only Monza race view and offline replay.
+Launches a QMainWindow with six pages:
   - Live: connects to iRacing via TelemetryWorker; shows timing, qualifying,
-    pit, tyres, and the live track map (previously a separate Tk window).
-  - Data Center: imports disk telemetry and compares setups.
-  - Compare: compares CSV sessions.
-  - Analyze: browses race_logs/ and plots lap comparisons interactively.
-  - Splitzeiten: lap times of five driver levels from downloaded race results.
+    fuel, the car's readings and the track map. Without iRacing the start page.
+  - Strategie: read-only Monza race view and offline replay.
+  - Analyse: plots the laps of one recording interactively.
+  - Vergleich: puts two sessions from race_logs/ side by side.
+  - Splitzeiten: lap times of five driver levels from downloaded race results,
+    with the driver's own times beside them.
+  - Aufzeichnungen: imports disk telemetry and compares laps and setups.
 
 The existing terminal entry (`python main.py`) remains available unchanged
 for users who prefer the CLI.
@@ -37,26 +38,26 @@ class MainWindow(QMainWindow):
     def __init__(self, offline=False):
         super().__init__()
         apply_theme()
-        self.setWindowTitle("iRacing Telemetry 2.0")
+        self.setWindowTitle("Telemetry 2.0")
         self.resize(config.GUI_WINDOW_W, config.GUI_WINDOW_H)
 
         self.tabs = QTabWidget()
 
-
         self.live_tab = LiveTab()
         self.analyze_tab = AnalyzeTab(RACE_LOGS_DIR)
         self.compare_tab = CompareTab(RACE_LOGS_DIR)
+        self.garage_tab = GarageTab(RACE_LOGS_DIR)
+        self.strategy_tab = StrategyTab(offline=offline)
+        self.splits_tab = SplitsTab()
         if not offline:
             self.tabs.addTab(self.live_tab, "Live")
-        self.tabs.addTab(self.analyze_tab, "Analyze")
-        self.tabs.addTab(self.compare_tab, "Compare")
-        self.garage_tab = GarageTab(RACE_LOGS_DIR)
-        self.tabs.addTab(self.garage_tab, "Data Center")
-        self.strategy_tab = StrategyTab(offline=offline)
         self.tabs.addTab(self.strategy_tab, "Strategie")
-        self.splits_tab = SplitsTab()
+        self.tabs.addTab(self.analyze_tab, "Analyse")
+        self.tabs.addTab(self.compare_tab, "Vergleich")
         self.tabs.addTab(self.splits_tab, "Splitzeiten")
+        self.tabs.addTab(self.garage_tab, "Aufzeichnungen")
         self.analyze_tab.bind_catalogue(self.garage_tab)
+        self.splits_tab.bind_catalogue(self.garage_tab)
 
         self.shell = Shell(self,self.tabs,offline)
         self.setCentralWidget(self.shell)
@@ -79,26 +80,30 @@ class MainWindow(QMainWindow):
         self.worker.snapshot.connect(self.live_tab.on_snapshot, Qt.QueuedConnection)
         self.worker.snapshot.connect(self.strategy_tab.on_snapshot, Qt.QueuedConnection)
         self.worker.snapshot.connect(self.shell.update_status, Qt.QueuedConnection)
+        self.worker.recorded.connect(self.garage_tab.start, Qt.QueuedConnection)
         self.thread.start()
 
     def refresh_recent(self):
-        self.live_tab.standby.populate(self.garage_tab.records)
+        self.live_tab.standby.populate(self.garage_tab.records, self.garage_tab.names)
 
     def open_recording(self,path):
         self.garage_tab.open_recording(path)
         self.tabs.setCurrentWidget(self.garage_tab)
 
     def closeEvent(self, event):
+        self.hide()  # what is left to do needs no window
+        if self.thread is not None:
+            self.worker.stop()
         self.garage_tab.shutdown()
         self.splits_tab.shutdown()
         if self.thread is None:
             super().closeEvent(event)
             return
-        self.worker.stop()
         self.thread.quit()
         # Finalization (session_summary + lap_analysis + mini_sectors +
         # variance plots) can take 10–30s on a 30-lap session. 60s gives
         # it plenty of headroom; bail gracefully if it somehow exceeds that.
+        # It runs in a process of its own, which comes to its end even then.
         if not self.thread.wait(60000):
             print("[app] Worker did not terminate within 60s — forcing close.",
                   flush=True)

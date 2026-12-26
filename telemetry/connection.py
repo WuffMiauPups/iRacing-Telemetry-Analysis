@@ -138,7 +138,12 @@ class IRacingConnection:
             pass
 
     def refresh_session_data(self):
-        """Force refresh session YAML."""
+        """Force refresh session YAML.
+
+        On its own pyirsdk looks again only when the sim's count of updates has
+        gone up, and a sim that was started anew begins to count from zero.
+        """
+        self.ir.last_session_info_update = -1
         self._cache_session_data()
 
     @property

@@ -3,27 +3,28 @@
 import os
 
 from PySide6.QtWidgets import (
-    QWidget, QHBoxLayout, QVBoxLayout, QTreeView, QListWidget,
-    QListWidgetItem, QSplitter, QLabel, QPushButton, QTabWidget,
-    QFileDialog,
+    QFrame, QWidget, QHBoxLayout, QVBoxLayout, QTreeView, QListWidget,
+    QListWidgetItem, QSplitter, QPushButton, QTabWidget, QFileDialog,
 )
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtGui import QColor, QBrush, QIcon, QPixmap
-from matplotlib.colors import to_hex
 
 import csv
 
 from matplotlib.figure import Figure
+from matplotlib.ticker import MaxNLocator
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
-from matplotlib.backends.backend_qtagg import NavigationToolbar2QT as NavigationToolbar
 
-from gui.style import text, icon
+from gui.chart_style import Toolbar
+from gui.style import clock, dec, icon, picture, reading, text
 from gui.ibt_picker import IbtPicker, combo, badges
+from telemetry import theme
 from telemetry.ibt_analysis import analysis_data
 from telemetry.garage import detail
-from gui.session_view import configure_tree, search_box
+from telemetry.names import MODES, short
+from gui.session_view import configure_tree, search_box, timestamp
 from gui.lap_plot_widget import LapPlotWidget
-from gui.log_browser_model import LogBrowserModel
+from gui.log_browser_model import LogBrowserModel, parse_folder_name
 from telemetry.lap_data import (
     drop_fragments,
     load_with_metadata, filter_laps, get_lap_times,
@@ -36,14 +37,6 @@ from telemetry.variance_analysis import (
     detect_brake_points, detect_throttle_releases, detect_steering_events,
     cluster_events_across_laps, build_variance_figure,
 )
-
-
-def _fmt_lap_time(seconds):
-    if seconds is None:
-        return '—'
-    m = int(seconds // 60)
-    s = seconds - m * 60
-    return f'{m}:{s:06.3f}'
 
 
 def _resolve_session_type(session_dir):
@@ -60,7 +53,7 @@ def _resolve_session_type(session_dir):
     return None
 
 
-BEST_LAP_BG = QColor(43, 73, 52)
+BEST_LAP_BG = QColor(theme.mix(theme.YOU, theme.PANEL, .16))
 
 
 class AnalyzeTab(QWidget):
@@ -71,34 +64,38 @@ class AnalyzeTab(QWidget):
         self._race_logs_dir = race_logs_dir
         self._current_session_dir = None
         self.garage = None
+        self.stale = False  # the list is older than the catalogue
         self._tb_total = None
         self._build_ui()
         self.refresh_logs()
 
     def _build_ui(self):
         root = QHBoxLayout(self)
-        root.setContentsMargins(16, 14, 16, 14)
+        root.setContentsMargins(24, 18, 24, 18)
 
         splitter = QSplitter(Qt.Horizontal)
+        splitter.setChildrenCollapsible(False)
         root.addWidget(splitter, 1)
 
+        # Left: the recordings, and below them the laps of the one chosen.
         library = QSplitter(Qt.Vertical)
         library.setChildrenCollapsible(False)
         splitter.addWidget(library)
-        # Left: log tree + refresh button
         left_wrap = QWidget()
         left_layout = QVBoxLayout(left_wrap)
         left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(12)
 
         head = QHBoxLayout()
         head.addWidget(text("Analyse","title"))
         head.addStretch()
-        self.source = combo("IBT","Logger")
-        self.source.setMinimumWidth(100)
+        self.source = combo("iRacing-Dateien","Eigene Aufzeichnungen")
+        self.source.setMinimumWidth(170)
         self.source.setCurrentIndex(1)
         head.addWidget(self.source)
         refresh_btn = QPushButton(icon("refresh"),"")
-        refresh_btn.setToolTip("Aufzeichnungen aktualisieren")
+        refresh_btn.setFixedWidth(38)
+        refresh_btn.setToolTip("Aufzeichnungen neu einlesen")
         refresh_btn.clicked.connect(self.refresh_logs)
         head.addWidget(refresh_btn)
         left_layout.addLayout(head)
@@ -120,23 +117,13 @@ class AnalyzeTab(QWidget):
         self.source.currentIndexChanged.connect(self.switch_source)
         library.addWidget(left_wrap)
 
-        # Middle: summary label + lap checkbox list
         mid_wrap = QWidget()
         mid_layout = QVBoxLayout(mid_wrap)
         mid_layout.setContentsMargins(0, 0, 0, 0)
-
-        self.summary_label = QLabel('Session wählen …')
-        self.summary_label.setObjectName("summary")
-        self.summary_label.setWordWrap(True)
-        mid_layout.addWidget(self.summary_label)
-
-        self.export_btn = QPushButton(icon("export"),"Bestsektoren exportieren")
-        self.export_btn.setEnabled(False)
-        self.export_btn.clicked.connect(self._on_export_theoretical)
-        mid_layout.addWidget(self.export_btn)
-
+        mid_layout.setSpacing(8)
         choices = QHBoxLayout()
-        choices.addWidget(text("RUNDEN","kicker"))
+        choices.setSpacing(6)
+        choices.addWidget(text("Runden","heading"))
         choices.addStretch()
         for title,mode in [("Alle","all"),("Beste","best"),("Keine","none")]:
             btn = QPushButton(title)
@@ -149,49 +136,81 @@ class AnalyzeTab(QWidget):
         mid_layout.addWidget(self.lap_list, 1)
 
         library.addWidget(mid_wrap)
-        library.setSizes([425,300])
+        library.setSizes([440,320])
 
-        # Right: tabbed plots (overlay | mini-sectors | variance)
+        # Right: what was driven and how fast, below it the charts.
+        right = QWidget()
+        work = QVBoxLayout(right)
+        work.setContentsMargins(0, 0, 0, 0)
+        work.setSpacing(12)
+        facts = QHBoxLayout()
+        facts.setSpacing(30)
+        names = QVBoxLayout()
+        names.setSpacing(3)
+        self.title = text("", "heading")
+        names.addWidget(self.title)
+        self.summary_label = text("", "muted")
+        self.summary_label.setWordWrap(True)
+        names.addWidget(self.summary_label)
+        names.addStretch()
+        facts.addLayout(names, 1)
+        self.figures = []
+        for title in ("Beste Runde", "Theoretisch möglich", "Reserve"):
+            box, value = reading(title)
+            facts.addLayout(box)
+            self.figures.append((box.itemAt(0).widget(), value))
+        self.figures[0][1].setStyleSheet("color:"+theme.YOU)
+        self.figures[1][0].setToolTip("Die schnellsten Zeiten der 21 gleich langen Abschnitte zusammengezählt")
+        self.export_btn = picture(QPushButton("Bestsektoren"), "export")
+        self.export_btn.setToolTip("Die schnellsten Abschnitte als CSV-Datei speichern")
+        self.export_btn.clicked.connect(self._on_export_theoretical)
+        facts.addWidget(self.export_btn, 0, Qt.AlignTop)
+        work.addLayout(facts)
+
         self.right_tabs = QTabWidget()
-
+        work.addWidget(self.right_tabs, 1)
         self.plot = LapPlotWidget()
         self.plot.legend_lap_picked.connect(self._on_legend_pick)
-        self.right_tabs.addTab(self.plot, "Runden-Overlay")
+        self.chart_page("Kurven", self.plot)
+        self.sector_fig, self.sector_canvas = self.chart_page("Abschnitte")
+        self.variance_fig, self.variance_canvas = self.chart_page("Konstanz")
+        self.progress_fig, self.progress_canvas = self.chart_page("Rundenzeiten")
 
-        # Mini-sector heatmap
-        self.sector_fig = Figure(facecolor='#10161e')
-        self.sector_canvas = FigureCanvas(self.sector_fig)
-        sector_wrap = QWidget()
-        sector_layout = QVBoxLayout(sector_wrap)
-        sector_layout.setContentsMargins(0, 0, 0, 0)
-        sector_layout.addWidget(NavigationToolbar(self.sector_canvas, sector_wrap))
-        sector_layout.addWidget(self.sector_canvas, 1)
-        self.right_tabs.addTab(sector_wrap, "Mini-Sektoren")
-
-        # Brake/throttle variance
-        self.variance_fig = Figure(facecolor='#10161e')
-        self.variance_canvas = FigureCanvas(self.variance_fig)
-        variance_wrap = QWidget()
-        variance_layout = QVBoxLayout(variance_wrap)
-        variance_layout.setContentsMargins(0, 0, 0, 0)
-        variance_layout.addWidget(NavigationToolbar(self.variance_canvas, variance_wrap))
-        variance_layout.addWidget(self.variance_canvas, 1)
-        self.right_tabs.addTab(variance_wrap, "Konstanz")
-
-        # Lap-time progression chart
-        self.progress_fig = Figure(facecolor='#10161e')
-        self.progress_canvas = FigureCanvas(self.progress_fig)
-        progress_wrap = QWidget()
-        progress_layout = QVBoxLayout(progress_wrap)
-        progress_layout.setContentsMargins(0, 0, 0, 0)
-        progress_layout.addWidget(NavigationToolbar(self.progress_canvas, progress_wrap))
-        progress_layout.addWidget(self.progress_canvas, 1)
-        self.right_tabs.addTab(progress_wrap, "Rundenzeiten")
-
-        splitter.addWidget(self.right_tabs)
-
-        splitter.setSizes([389,1000])
+        splitter.addWidget(right)
+        splitter.setSizes([400,1000])
         splitter.setStretchFactor(1,1)
+        self._show_figures()
+
+    def chart_page(self, title, chart=None):
+        """A tab with one chart on a card. Without a chart a new figure with the buttons for it."""
+        card = QFrame(objectName="card")
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(4, 4, 4, 8)
+        layout.setSpacing(0)
+        self.right_tabs.addTab(card, title)
+        if chart is not None:
+            layout.addWidget(chart)
+            return None
+        figure = Figure()
+        canvas = FigureCanvas(figure)
+        theme.message(figure, "")
+        layout.addWidget(Toolbar(canvas, card), 0, Qt.AlignRight)
+        layout.addWidget(canvas, 1)
+        return figure, canvas
+
+    def _show_figures(self, best=None, total=None, possible=None):
+        """The best lap by its name, its time, and what the best sectors add up to."""
+        self.figures[0][0].setText("Beste Runde" + (f", {self.plot.labels[best]}" if best is not None else ""))
+        for (_, value), shown in zip(self.figures, (
+                clock(total), clock(possible),
+                "—" if None in (total, possible) else dec(total-possible, ".3f")+" s")):
+            value.setText(shown)
+        self.export_btn.setEnabled(possible is not None)
+
+    def _clear_charts(self, message=""):
+        for figure in (self.sector_fig,self.variance_fig,self.progress_fig):
+            theme.message(figure, message)
+            figure.canvas.draw_idle()
 
     def bind_catalogue(self,garage):
         self.garage = garage
@@ -200,18 +219,24 @@ class AnalyzeTab(QWidget):
         self.source.setCurrentIndex(0)
 
     def update_catalogue(self):
-        self.ibt.reload(self.garage.db)
+        self.stale = self.window().isVisible() and not self.isVisible()
+        if not self.stale:  # else another tab is open, and showEvent makes up for it
+            self.ibt.reload(self.garage.db)
+
+    def showEvent(self,event):
+        super().showEvent(event)
+        if self.stale:
+            self.update_catalogue()
 
     def reset_view(self):
         self._current_session_dir = None
         self._laps_sectors = self._tb_total = None
-        self.export_btn.setEnabled(False)
+        self._show_figures()
         self._populate_lap_list(None)
         self.plot.clear_laps("Wähle links eine Aufzeichnung.")
-        self.summary_label.setText("Aufzeichnung wählen …")
-        for figure in (self.sector_fig,self.variance_fig,self.progress_fig):
-            figure.clear()
-            figure.canvas.draw_idle()
+        self.title.setText("Keine Aufzeichnung gewählt")
+        self.summary_label.setText("")
+        self._clear_charts("Wähle links eine Aufzeichnung.")
 
     def switch_source(self,index):
         self.ibt.setVisible(index==0)
@@ -232,23 +257,24 @@ class AnalyzeTab(QWidget):
             if not item or "meta" not in item:
                 raise ValueError("IBT nicht mehr verfügbar")
             self._current_session_dir = self._race_logs_dir
-            self.summary_label.setText("Lade IBT …")
+            row = self.ibt.shown[self.ibt.list.currentRow()]
+            self.title.setText("   /   ".join(part for part in self.ibt.names.track(row["track"]) if part))
+            self.summary_label.setText("Lade …")
             self.summary_label.repaint()
             laps,times,skip = analysis_data(item)
             result = self.plot.load_laps(laps,times,skip)
             self._populate_lap_list(result)
-            row = self.ibt.shown[self.ibt.list.currentRow()]
-            title = badges(row)
+            title = "   ·   ".join((self.ibt.names.car(row["car"]), badges(row), timestamp(row["date"])))
             valid = {n:t for n,t in laps.items() if n not in skip}
             if valid:
                 self._render_analysis(valid,times,skip,title)
             else:
-                self.summary_label.setText(title+" · Keine gewertete Runde. "+(
-                    "Teilrunden und ausgeschlossene Runden nur im Overlay." if laps else "Keine Fahrdaten."))
+                self.summary_label.setText(title+"   ·   "+(
+                    "keine gewertete Runde, die übrigen zeigt der Reiter Kurven" if laps else "keine Fahrdaten"))
                 self._render_progress(times,{},skip,None,None,None)
         except (ValueError, KeyError, OSError, IndexError) as exc:
             self.reset_view()
-            self.summary_label.setText(f"IBT konnte nicht geladen werden · {exc}")
+            self.summary_label.setText(f"Die Aufzeichnung konnte nicht geladen werden: {exc}")
 
     @Slot()
     def refresh_logs(self):
@@ -273,11 +299,11 @@ class AnalyzeTab(QWidget):
         self._donors = None
         self._best_lap = None
         self._best_lap_total = None
-        self.export_btn.setEnabled(False)
-
-        for figure in (self.sector_fig,self.variance_fig,self.progress_fig):
-            figure.clear()
-            figure.canvas.draw_idle()
+        self._show_figures()
+        self._clear_charts()
+        folder = parse_folder_name(os.path.basename(os.path.normpath(session_dir))) or {}
+        track, _, layout = folder.get("track", "").partition(" - ")
+        self.title.setText("   /   ".join(part for part in (short(track), layout) if part))
         try:
             result = self.plot.load_session(session_dir)
         except (ValueError,KeyError,OSError) as exc:
@@ -294,10 +320,6 @@ class AnalyzeTab(QWidget):
         csv_path = os.path.join(session_dir, 'telemetry_detailed.csv')
         if not os.path.exists(csv_path):
             self.summary_label.setText('Keine Telemetrie gefunden.')
-            self.sector_fig.clear()
-            self.sector_canvas.draw_idle()
-            self.variance_fig.clear()
-            self.variance_canvas.draw_idle()
             return
 
         try:
@@ -312,11 +334,8 @@ class AnalyzeTab(QWidget):
         lap_times = get_lap_times(session_dir)
 
         if not kept:
-            self.summary_label.setText('Keine gültigen Runden nach Filterung.')
-            self.sector_fig.clear()
-            self.sector_canvas.draw_idle()
-            self.variance_fig.clear()
-            self.variance_canvas.draw_idle()
+            self.summary_label.setText('Keine Runde, die zählt.')
+            self._clear_charts("Keine Runde, die zählt.")
             return
 
         self._render_analysis(kept,lap_times,skip_reasons,session_type)
@@ -337,20 +356,9 @@ class AnalyzeTab(QWidget):
                 best_lap_total = total
                 best_lap = ln
 
-        # Summary text
-        lines = []
-        if best_lap_total is not None:
-            lines.append(f'Beste Runde: R{best_lap}  {_fmt_lap_time(best_lap_total)}')
-        if tb_total is not None:
-            gain = (best_lap_total - tb_total) if best_lap_total is not None else None
-            gain_txt = f'  (–{gain:.2f}s Potenzial)' if gain is not None else ''
-            lines.append(f'Theoretische Bestzeit: {_fmt_lap_time(tb_total)}{gain_txt}')
-        else:
-            complete_n = sum(1 for s in laps_sectors.values() if all(x is not None for x in s))
-            lines.append(f'Theoretische Bestzeit: — (nur {complete_n} vollständige Runden)')
+        self._show_figures(best_lap, best_lap_total, tb_total)
         if session_type:
-            lines.append(f'Session: {session_type}  |  {len(kept)} gefilterte Runden')
-        self.summary_label.setText('\n'.join(lines))
+            self.summary_label.setText(f"{MODES.get(session_type, session_type)}   ·   {len(kept)} Runden gewertet")
 
         # Stash state for the CSV export button.
         self._laps_sectors = laps_sectors
@@ -358,11 +366,10 @@ class AnalyzeTab(QWidget):
         self._donors = donors
         self._best_lap = best_lap
         self._best_lap_total = best_lap_total
-        self.export_btn.setEnabled(tb_total is not None)
 
         # Mini-sector heatmap
         build_sector_figure(laps_sectors, lap_times, best_lap,
-                             tb_total, donors, figure=self.sector_fig)
+                             tb_total, donors, self.plot.labels, figure=self.sector_fig)
         self.sector_canvas.draw_idle()
 
         # Brake / throttle / steering-based corner variance
@@ -376,14 +383,7 @@ class AnalyzeTab(QWidget):
                                        steering_clusters=steering_clusters,
                                        figure=self.variance_fig)
         if built is None:
-            self.variance_fig.clear()
-            ax = self.variance_fig.add_subplot(111)
-            ax.set_facecolor('#151d27')
-            ax.text(0.5, 0.5, 'Keine konsistenten Brems-/Throttle-Events erkannt',
-                    color='#a2b1c4', ha='center', va='center',
-                    transform=ax.transAxes, fontsize=12)
-            ax.set_xticks([])
-            ax.set_yticks([])
+            theme.message(self.variance_fig, "In keiner Kurve oft genug an derselben Stelle gebremst oder gelupft")
         self.variance_canvas.draw_idle()
 
         # Lap-time progression chart
@@ -392,69 +392,48 @@ class AnalyzeTab(QWidget):
 
     def _render_progress(self, lap_times, kept_laps, skip_reasons, best_lap,
                            tb_total, best_lap_total):
-        """Scatter/line of lap-number → lap-time. Skipped laps marked with
-        grey X; valid laps green (best) or white; dashed horizontal line at
-        theoretical best."""
+        """Lap time over lap number. The best lap is orange, a lap that does not count an x,
+        the theoretical best a dashed line."""
         fig = self.progress_fig
         fig.clear()
-        fig.patch.set_facecolor('#10161e')
-        ax = fig.add_subplot(111)
-        ax.set_facecolor('#151d27')
-        ax.tick_params(colors='white', labelsize=9)
-        ax.grid(True, alpha=0.15, color='white')
-        for spine in ax.spines.values():
-            spine.set_color('#344252')
-
-        # Build (lap_num, time, is_kept) per lap that has a summary time.
-        valid_x, valid_y, valid_colors = [], [], []
-        skip_x, skip_y = [], []
-        for ln in sorted(lap_times.keys()):
-            lt = lap_times.get(ln)
-            if lt is None:
-                continue
-            if ln in kept_laps:
-                valid_x.append(ln)
-                valid_y.append(lt)
-                valid_colors.append('#c0f55b' if ln == best_lap else '#ffffff')
-            elif ln in skip_reasons:
-                skip_x.append(ln)
-                skip_y.append(lt)
-
-        if valid_x:
-            ax.plot(valid_x, valid_y, color='#63dccc', linewidth=1.0,
-                     alpha=0.6, zorder=2)
-            ax.scatter(valid_x, valid_y, c=valid_colors, s=60, zorder=3,
-                        edgecolors='#0d1b2a', linewidths=0.8)
-            # Annotate best
+        ax = theme.axes(theme.figure(fig).add_subplot(111))
+        timed = [(ln, lt) for ln, lt in sorted(lap_times.items()) if lt is not None]
+        valid = [(ln, lt) for ln, lt in timed if ln in kept_laps]
+        skipped = [(ln, lt) for ln, lt in timed if ln not in kept_laps and ln in skip_reasons]
+        if valid:
+            ax.plot(*zip(*valid), color='#6b7178', linewidth=1.5, zorder=2)
+            ax.scatter(*zip(*valid), s=70, zorder=3, edgecolors=theme.PANEL, linewidths=1.5,
+                       c=[theme.B if ln == best_lap else '#c3c8cd' for ln, _ in valid])
             if best_lap is not None and best_lap_total is not None:
-                ax.annotate(f'R{best_lap}  {_fmt_lap_time(best_lap_total)}',
-                             (best_lap, best_lap_total),
-                             textcoords='offset points', xytext=(8, 8),
-                             color='#c0f55b', fontsize=10, fontweight='bold')
-        if skip_x:
-            ax.scatter(skip_x, skip_y, marker='x', c='#a2b1c4', s=50, zorder=2,
-                        label='ausgeschlossen')
-
+                ax.annotate(f'{self.plot.labels[best_lap]}  {clock(best_lap_total)}', (best_lap, best_lap_total),
+                            textcoords='offset points', xytext=(0, -20), ha='center', color=theme.INK, fontsize=10.5)
+        if valid:
+            # Laps through the pits would squeeze all others together: they stand at the edge.
+            low = min([lt for _, lt in valid] + [tb_total or valid[0][1]])
+            high = max(lt for _, lt in valid)
+            room = max(.2, high - low) * .22
+            ax.set_ylim(low - room, high + 2*room)
+            for ln, lt in skipped:
+                if lt > high + 1.5*room:
+                    ax.annotate(clock(lt), (ln, high + 1.5*room), textcoords='offset points', xytext=(0, 9),
+                                ha='center', color=theme.MUTED, fontsize=8.5)
+            skipped = [(ln, min(lt, high + 1.5*room)) for ln, lt in skipped]
+        if skipped:
+            ax.scatter(*zip(*skipped), marker='x', c=theme.MUTED, s=42, linewidths=1.5, zorder=2, label='zählt nicht')
         if tb_total is not None:
-            ax.axhline(tb_total, color='#c0f55b', linestyle='--', linewidth=1.5,
-                        alpha=0.8, zorder=1,
-                        label=f'Theoretische Bestzeit {_fmt_lap_time(tb_total)}')
+            ax.axhline(tb_total, color=theme.B, linestyle=(0, (4, 4)), linewidth=1.3, zorder=1,
+                       label=f'theoretisch möglich {clock(tb_total)}')
 
-        ax.set_xlabel('Runde', color='white', fontsize=11)
-        ax.set_ylabel('Rundenzeit [s]', color='white', fontsize=11)
-        ax.set_title('Rundenzeiten-Verlauf', color='white', fontsize=13,
-                     fontweight='bold')
-
-        # Only draw the legend when at least one artist has a label
-        # (skip_x markers or the theoretical-best dashed line). Valid-lap
-        # markers are intentionally unlabeled.
-        if skip_x or tb_total is not None:
-            leg = ax.legend(loc='upper right', facecolor='#10161e',
-                             edgecolor='#344252', labelcolor='white', fontsize=9)
-            if leg:
-                leg.get_frame().set_alpha(0.9)
-
-        fig.tight_layout()
+        labels = self.plot.labels
+        ax.xaxis.set_major_locator(MaxNLocator(integer=True))
+        if any(label != f'R{ln}' for ln,label in labels.items()):
+            # The points stay in the order of driving, the sim's numbers can repeat.
+            ax.xaxis.set_major_formatter(lambda x,_: labels.get(x,'').removeprefix('R'))
+        ax.yaxis.set_major_formatter(lambda y,_: clock(y)[:-1])
+        ax.set_xlabel('Runde')
+        if skipped or tb_total is not None:
+            ax.legend(loc='upper left', facecolor=theme.PANEL, edgecolor='none', labelcolor=theme.TEXT, fontsize=9.5)
+        fig.tight_layout(pad=1.6)
         self.progress_canvas.draw_idle()
 
     def _populate_lap_list(self, result):
@@ -474,22 +453,13 @@ class AnalyzeTab(QWidget):
                         for ln in result['lap_nums'])
         for lap_num in result['lap_nums']:
             lt = result['lap_times'].get(lap_num)
-            label = f"R{lap_num}"
-            if lt is not None:
-                mins = int(lt // 60)
-                secs = lt % 60
-                label += f"   {mins}:{secs:06.3f}"
             reason = result.get("skipped",{}).get(lap_num)
-            if reason == "Teilrunde":
-                label = "Teilrunde"
-            elif reason:
-                label += "  ·  "+reason
-            if lap_num == best_lap:
-                label += "   ★ BEST"
+            label = "Teilrunde" if reason == "Teilrunde" else theme.lap(
+                self.plot.labels[lap_num], lt, *filter(None, (reason, lap_num == best_lap and "beste Runde")))
 
             item = QListWidgetItem(label)
-            swatch = QPixmap(11,11)
-            swatch.fill(QColor(to_hex(self.plot.lap_colors[lap_num])))
+            swatch = QPixmap(12,4)
+            swatch.fill(QColor(self.plot.lap_colors[lap_num]))
             item.setIcon(QIcon(swatch))
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
             item.setToolTip(label)
@@ -564,7 +534,7 @@ class AnalyzeTab(QWidget):
                     w.writerow([
                         i + 1,
                         f'{bt:.4f}' if bt is not None else '',
-                        f'R{donor}' if donor is not None else '',
+                        self.plot.labels[donor] if donor is not None else '',
                         f'{bls:.4f}' if bls is not None else '',
                         f'{delta:+.4f}' if delta is not None else '',
                     ])

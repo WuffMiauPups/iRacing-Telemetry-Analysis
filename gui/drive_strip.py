@@ -1,43 +1,39 @@
 """Second-screen readouts driven by the existing snapshot signal."""
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QProgressBar
-from gui.style import text, LIME
+from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QProgressBar
+
+from gui.style import dec, reading, text
+from telemetry.theme import GAIN, LOSS
 
 
 class DriveStrip(QFrame):
     def __init__(self):
         super().__init__(objectName="card")
         line = QHBoxLayout(self)
-        line.setContentsMargins(22,12,22,12)
+        line.setContentsMargins(20,12,20,12)
         self.values = {}
-        for key,title in (("position","POSITION"),("lap","RUNDE"),("speed","KM/H"),
-                          ("gear","GANG"),("fuel","TANK  /  L")):
-            box = QVBoxLayout()
-            box.setSpacing(0)
-            box.addWidget(text(title,"kicker"))
-            val = text("—","readout")
-            val.setStyleSheet("font-size:34px;font-weight:700;color:"+(LIME if key=="gear" else "#f2f6fb"))
-            box.addWidget(val)
-            self.values[key] = val
+        for key,title in (("position","Position"),("lap","Runde"),("speed","km/h"),
+                          ("gear","Gang"),("fuel","Tank in l")):
+            box,self.values[key] = reading(title,38)
             line.addLayout(box,1)
         self.pedals = {}
-        gauges = QVBoxLayout()
-        for key,name,color in (("throttle","GAS",LIME),("brake","BREMSE","#ff816f")):
-            pair = QHBoxLayout()
-            cap = text(name,"kicker")
-            cap.setFixedWidth(70)
-            pair.addWidget(cap)
+        gauges = QGridLayout()
+        gauges.setHorizontalSpacing(12)
+        gauges.setVerticalSpacing(8)
+        gauges.setColumnStretch(1,1)
+        gauges.setRowStretch(0,1)
+        gauges.setRowStretch(3,1)
+        for row,(key,name,color) in enumerate((("throttle","Gas",GAIN),("brake","Bremse",LOSS)),1):
+            gauges.addWidget(text(name,"kicker"),row,0)
             bar = QProgressBar()
             bar.setTextVisible(False)
             bar.setRange(0,100)
-            bar.setFixedHeight(10)
-            bar.setStyleSheet("QProgressBar {background:#2b3541;border:0;border-radius:4px}"
-                              "QProgressBar::chunk {border-radius:4px;background:"+color+"}")
-            pair.addWidget(bar,1)
+            bar.setFixedHeight(12)
+            bar.setStyleSheet("QProgressBar::chunk {background:"+color+"}")
+            gauges.addWidget(bar,row,1)
             pct = text("—","muted")
-            pct.setFixedWidth(45)
-            pair.addWidget(pct)
+            pct.setMinimumWidth(42)
+            gauges.addWidget(pct,row,2)
             self.pedals[key] = (bar,pct)
-            gauges.addLayout(pair)
         line.addLayout(gauges,3)
 
     def update_snapshot(self, snapshot):
@@ -51,7 +47,7 @@ class DriveStrip(QFrame):
             elif k=="speed":
                 result = f"{value*3.6:.0f}"
             elif k=="fuel":
-                result = f"{value:.1f}".replace(".",",")
+                result = dec(value,".1f")
             else:
                 result = str(value)
             w.setText(result)

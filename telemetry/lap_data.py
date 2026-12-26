@@ -24,13 +24,19 @@ CHANNELS = [
 # Number of resampled points per lap (0-100% track position)
 RESAMPLE_POINTS = 2000
 
+# The last tick before the start/finish line and the first one after it are this
+# close to it (share of a lap); a car moves less than that in one tick.
+LINE_PCT = 0.01
+
 # SessionFlags bits: prefer irsdk.Flags; hard-coded fallback (verified 2026-04).
+# The start lights go to green in races only; the green flag is also shown to a
+# car on its qualifying laps.
 try:
     from irsdk import Flags as _IRFlags
-    FLAG_GREEN = _IRFlags.green
+    FLAG_START_GO = _IRFlags.start_go
     FLAG_CHECKERED = _IRFlags.checkered
 except Exception:
-    FLAG_GREEN = 0x00000004
+    FLAG_START_GO = 0x80000000
     FLAG_CHECKERED = 0x00000001
 
 
@@ -78,7 +84,7 @@ def load_and_group_laps(csv_path):
 
 
 def load_with_metadata(csv_path):
-    """Load + group laps; also return per-lap metadata and race-flag bounds.
+    """Load + group laps; also return per-lap metadata and race bounds.
 
     Returns (laps, lap_meta, race_bounds):
       laps         dict lap_num -> list of (pct, values) sorted by pct. Each
@@ -86,18 +92,25 @@ def load_with_metadata(csv_path):
                    used by mini_sectors / variance_analysis / viewers:
                    LapCurrentLapTime, LatAccel, LonAccel, SteeringWheelTorque.
       lap_meta     dict lap_num -> {'on_pit_road': bool,
-                                    'start_session_time', 'end_session_time'}
-      race_bounds  (first_green_session_time, first_checkered_session_time)
-                   or (None, None) if the flags never fire.
+                                    'start_session_time', 'end_session_time',
+                                    'session': index into race_bounds,
+                                    'sim_lap': the sim's own lap number; None
+                                               in recordings without SimLap}
+      race_bounds  one [starting lap, finishing lap] per session of the
+                   recording; None for a start or a checkered flag not seen.
     """
     laps = defaultdict(list)
     lap_meta = defaultdict(lambda: {
         'on_pit_road': False,
         'start_session_time': None,
         'end_session_time': None,
+        'session': None,
+        'sim_lap': None,
     })
-    first_green_st = None
-    first_checkered_st = None
+    race_bounds = []
+    last_session = None  # SessionNum and SessionTime of the row before
+    last_lap = None
+    crossed = False
 
     with open(csv_path, 'r', encoding='utf-8') as f:
         reader = csv.DictReader(f)
@@ -109,21 +122,49 @@ def load_with_metadata(csv_path):
             flags_raw = safe_float(row.get('SessionFlags'))
             on_pit = safe_bool(row.get('OnPitRoad'))
 
+            if lap is None or pct is None:
+                continue
+            lap = int(lap)
+
+            # Older recordings have no SessionNum, but SessionTime starts anew
+            # with every session.
+            session = (row.get('SessionNum'), session_time or 0)
+            if (last_session is None or session[0] != last_session[0]
+                    or session[1] < last_session[1]):
+                bounds = [None, None]
+                race_bounds.append(bounds)
+                in_starting_lap = False
+                last_pct = pct
+            last_session = session
+
             # Race-bound detection uses ALL rows; flags are valid even when
             # the player is stationary (pit box, grid, etc.).
-            if session_time is not None and flags_raw is not None:
-                flags_int = int(flags_raw)
-                if first_green_st is None and (flags_int & FLAG_GREEN):
-                    first_green_st = session_time
-                if first_checkered_st is None and (flags_int & FLAG_CHECKERED):
-                    first_checkered_st = session_time
+            flags_int = int(flags_raw or 0)
+            if bounds[0] is None and flags_int & FLAG_START_GO:
+                bounds[:] = [lap, None]
+                in_starting_lap = True
+            if in_starting_lap:
+                # At green the car is near the line, on either side of it and
+                # moving or still on the grid. The lap counter may go up once
+                # more; the lap it is in half-way round is the first of the race.
+                bounds[0] = lap
+                in_starting_lap = not last_pct < 0.5 <= pct
+            if bounds[1] is None and flags_int & FLAG_CHECKERED:
+                bounds[1] = lap
 
-            if lap is None or pct is None or pct < 0:
-                continue
-            if speed < 5:
+            # The number goes up one row late: the first tick past the line
+            # still counts to the lap that ended there.
+            crossed_before, crossed = crossed, _crosses_line(last_pct, pct)
+            if lap != last_lap:
+                began_at_line = crossed or crossed_before
+                lap_meta[lap]['sim_lap'] = safe_float(row.get('SimLap'))
+            last_lap, last_pct = lap, pct
+
+            # In a lap that began elsewhere (pits, grid, reset) that tick would
+            # draw a line from the start/finish line to the place it began at.
+            if pct < 0 or speed < 5 or (crossed and not began_at_line):
                 continue
 
-            lap = int(lap)
             values = {}
             for col, _, _, _ in CHANNELS:
                 val = safe_float(row.get(col))
@@ -141,6 +182,7 @@ def load_with_metadata(csv_path):
             laps[lap].append((pct, values))
 
             meta = lap_meta[lap]
+            meta['session'] = len(race_bounds) - 1
             if on_pit is True:
                 meta['on_pit_road'] = True
             if session_time is not None:
@@ -152,7 +194,12 @@ def load_with_metadata(csv_path):
     for lap_num in laps:
         laps[lap_num].sort(key=lambda x: x[0])
 
-    return dict(laps), dict(lap_meta), (first_green_st, first_checkered_st)
+    return dict(laps), dict(lap_meta), race_bounds
+
+
+def _crosses_line(last_pct, pct):
+    """Has the car crossed the start/finish line between two ticks?"""
+    return last_pct > 1 - LINE_PCT and abs(pct) < LINE_PCT
 
 
 def drop_fragments(laps, lap_meta):
@@ -171,9 +218,10 @@ def drop_fragments(laps, lap_meta):
 def filter_laps(laps, lap_meta, race_bounds, session_type, include_all=False):
     """Drop outlap/inlap/start/finish laps based on OnPitRoad + SessionFlags.
 
-    Green/checkered are only reliable in Race sessions; in Practice/Qualifying
-    the checkered bit fires for non-finish reasons, so we ignore flags outside
-    Race and fall back to 'drop first lap only'.
+    `session_type` is the type the recording began with. A race that follows in
+    the same recording is recognised by its start lights. In Practice/Qualifying
+    the checkered bit fires for non-finish reasons, so we ignore it there and
+    fall back to 'drop first lap only'.
 
     Returns (filtered_laps_dict, reasons_dict: lap_num -> reason_skipped).
     """
@@ -181,45 +229,30 @@ def filter_laps(laps, lap_meta, race_bounds, session_type, include_all=False):
     if include_all:
         return dict(laps), reasons
 
-    green_st, checkered_st = race_bounds
     is_race = (session_type or '').lower().startswith('race')
-    if not is_race:
-        green_st = None
-        checkered_st = None
-
-    # "Starting lap" = first full lap whose start is >= green flag time.
-    starting_lap = None
-    if green_st is not None:
-        candidates = [ln for ln in laps
-                      if (lap_meta.get(ln, {}).get('start_session_time') is not None
-                          and lap_meta[ln]['start_session_time'] >= green_st)]
-        if candidates:
-            starting_lap = min(candidates)
-
     first_lap_fallback = min(laps.keys()) if laps else None
 
     kept = {}
     for lap_num, ticks in laps.items():
-        meta = lap_meta.get(lap_num, {})
-        if meta.get('on_pit_road'):
+        meta = lap_meta[lap_num]
+        if meta['on_pit_road']:
             reasons[lap_num] = 'pit (out/in lap)'
             continue
 
-        end_st = meta.get('end_session_time')
-        start_st = meta.get('start_session_time')
-
-        if green_st is not None and end_st is not None and end_st <= green_st:
+        starting_lap, finishing_lap = race_bounds[meta['session']]
+        if starting_lap is not None and lap_num < starting_lap:
             reasons[lap_num] = 'before green flag'
             continue
-        if starting_lap is not None and lap_num == starting_lap:
+        if lap_num == starting_lap:
             reasons[lap_num] = 'starting lap (first after green)'
             continue
-        if checkered_st is not None and end_st is not None and end_st > checkered_st:
+        in_race = is_race or starting_lap is not None
+        if in_race and finishing_lap is not None and lap_num >= finishing_lap:
             reasons[lap_num] = 'finishing lap (spans/after checkered)'
             continue
 
         # Non-Race fallback: drop only the very first lap (outlap/warmup).
-        if not is_race and lap_num == first_lap_fallback:
+        if not in_race and lap_num == first_lap_fallback:
             reasons[lap_num] = 'first lap of session (no flag data)'
             continue
 
@@ -228,15 +261,41 @@ def filter_laps(laps, lap_meta, race_bounds, session_type, include_all=False):
     return kept, reasons
 
 
+def lap_labels(laps, lap_meta):
+    """Name of each lap as shown to the user: 'R' and the sim's lap number, or
+    the key itself in recordings without one.
+
+    Pass the laps left by drop_fragments, so that every view gives a lap the
+    same name. The sim counts anew in every session; where a number comes back,
+    the name says which one of them it is ('R1', 'R1 #2').
+    """
+    labels, seen = {}, defaultdict(int)
+    for lap in sorted(laps):
+        number = lap_meta[lap]['sim_lap']
+        name = f'R{lap if number is None else number:g}'
+        seen[name] += 1
+        labels[lap] = name if seen[name] == 1 else f'{name} #{seen[name]}'
+    return labels
+
+
+def lap_channel(lap_data, channel):
+    """(positions, values) of one channel on the lap's own ticks."""
+    pcts = [p for p, v in lap_data if v.get(channel) is not None]
+    vals = [v[channel] for p, v in lap_data if v.get(channel) is not None]
+    return pcts, vals
+
+
 def resample_lap(lap_data, channel, num_points=RESAMPLE_POINTS):
-    """Resample a lap's channel data to evenly spaced track positions.
+    """Resample a lap's channel data, see `resample`."""
+    return resample(*lap_channel(lap_data, channel), num_points)
+
+
+def resample(pcts, vals, num_points=RESAMPLE_POINTS):
+    """Resample one lap's curve to evenly spaced track positions.
 
     Returns (pct_array, value_array) with num_points entries, or (None, None)
     if there is not enough data.
     """
-    pcts = [p for p, v in lap_data if v.get(channel) is not None]
-    vals = [v[channel] for p, v in lap_data if v.get(channel) is not None]
-
     if len(pcts) < 10:
         return None, None
 
@@ -244,6 +303,62 @@ def resample_lap(lap_data, channel, num_points=RESAMPLE_POINTS):
     resampled = np.interp(target_pcts, pcts, vals)
 
     return target_pcts * 100, resampled
+
+
+def lap_spread(curves):
+    """Standard deviation between laps at the same place of the track.
+
+    `curves` holds one (positions, values) per lap, in order of position.
+    Returns (positions, deviation) of the line to draw; the deviation is NaN
+    where fewer than two laps have data.
+    """
+    curves = [(np.asarray(p), np.asarray(v)) for p, v in curves]
+    # Every tick counts: a car that spins or stops changes its speed within a
+    # few centimetres.
+    places = []
+    for pcts, _ in curves:
+        # The line jumps where a lap begins, ends or has two ticks in one
+        # place: a point right beside each of these.
+        twice = pcts[1:][np.diff(pcts) == 0]
+        places += [pcts, np.nextafter(pcts[-1:], np.inf),
+                   np.nextafter(np.append(twice, pcts[0]), -np.inf)]
+    places = np.unique(np.concatenate(places))
+
+    def spread(places):
+        count, total, squares = np.zeros((3, len(places)))
+        for pcts, vals in curves:
+            here = np.interp(places, pcts, vals, left=np.nan, right=np.nan)
+            driven = np.isfinite(here)
+            count += driven
+            total[driven] += here[driven]
+            squares[driven] += here[driven] ** 2
+        count[count < 2] = np.nan
+        return np.sqrt(np.maximum(squares / count - (total / count) ** 2, 0))
+
+    line = np.array([places, spread(places)])
+    tolerance = 1e-4 * np.nanmax(line[1], initial=0)
+    # Where the speed of one lap jumps, there is no straight line from this place
+    # to the next: at a crash, or from the first tick of a lap, which can be the
+    # one past the line at its end. Halve such a way as long as that shows.
+    begin, end = line[:, :-1], line[:, 1:]
+    for _ in range(8):
+        straight = (begin + end) / 2
+        middle = np.array([straight[0], spread(straight[0])])
+        off = np.abs(middle[1] - straight[1]) > tolerance
+        off &= (begin[0] < middle[0]) & (middle[0] < end[0])
+        begin, middle, end = begin[:, off], middle[:, off], end[:, off]
+        line = np.hstack([line, middle])
+        begin, end = np.hstack([begin, middle]), np.hstack([middle, end])
+    line = line[:, np.argsort(line[0])]
+
+    # That is far more than a picture can show. Drop every second place as long
+    # as the line through its neighbours stays the same.
+    for _ in range(6):
+        straight = np.interp(line[0, 1:-1:2], *line[:, ::2])
+        keep = np.ones(line.shape[1], bool)
+        keep[1:-1:2] = ~(np.abs(straight - line[1, 1:-1:2]) <= tolerance)
+        line = line[:, keep]
+    return line
 
 
 def find_best_lap(lap_times):
@@ -260,8 +375,8 @@ def find_best_lap(lap_times):
 # A sim-reported lap time must agree with the tick-level lap clock this
 # closely to be attributed to a lap.
 LAP_TIME_MATCH_TOLERANCE_S = 0.3
-# iRacing publishes LastLapTime up to ~2 s after the S/F crossing. A following
-# lap shorter than the first value may not have seen the update yet; a change
+# iRacing publishes LastLapTime up to ~2 s after the S/F crossing. A recording
+# that ends sooner than the first value may not have seen the update; a change
 # later than the second is something else (e.g. the following lap's own time).
 _MIN_TIME_FOR_LAST_LAP_UPDATE_S = 3.0
 _MAX_TIME_TO_PUBLISH_S = 4.0
@@ -289,8 +404,9 @@ def get_lap_times_from_ticks(csv_path):
     line (replacing the still-stale time of lap k-1), sometimes already on
     the first tick. The value is cross-checked against lap k's own clock
     (`LapCurrentLapTime` extrapolated to the line), so a time is never
-    attributed to the wrong lap. When the recording ended before the sim
-    published the time, the extrapolated clock is used.
+    attributed to the wrong lap. When the recording ended right after the line,
+    before the sim could publish the time, the extrapolated clock is used. Any
+    other lap without an official time was not scored and gets none.
 
     Returns None when the file or the needed columns are missing — callers
     then fall back to `lap_summary.csv`.
@@ -299,6 +415,8 @@ def get_lap_times_from_ticks(csv_path):
         return None
 
     per_lap = {}
+    last_lap = last_pct = last_now = None  # of the row before
+    finished = finished_at = None  # last lap seen to end at the line, and when
     with open(csv_path, 'r', encoding='utf-8', newline='') as f:
         # Plain reader + column indices: this runs over every session folder
         # for the personal-best scan, so it must stay cheap.
@@ -313,32 +431,40 @@ def get_lap_times_from_ticks(csv_path):
             return None
         i_time = header.index('SessionTime') if 'SessionTime' in header else None
         width = max(i_lap, i_pct, i_last, i_clock, i_time or 0) + 1
-        for row in reader:
+        for n, row in enumerate(reader):
             if len(row) < width:
                 continue
-            lap = safe_float(row[i_lap])
-            if lap is None:
+            lap, pct = safe_float(row[i_lap]), safe_float(row[i_pct])
+            if lap is None or pct is None:
                 continue
-            state = per_lap.setdefault(
-                int(lap), {'n': 0, 'start': None, 'age': 0.0, 'seq': [], 'pre': []})
             now = safe_float(row[i_time]) if i_time is not None else None
             if now is None:
-                now = state['n'] * _LEGACY_TICK_S
-            if state['start'] is None:
-                state['start'] = now
-            state['age'] = now - state['start']
+                now = n * _LEGACY_TICK_S
+            if last_now is not None and now < last_now:
+                # A new session: its first tick still has the old lap number.
+                last_now, last_pct, finished = now, pct, None
+                continue
+            if last_lap is not None and _crosses_line(last_pct, pct):
+                finished, finished_at = last_lap, now
+            last_lap, last_pct, last_now = int(lap), pct, now
+
+            state = per_lap.setdefault(
+                last_lap, {'start': now, 'seq': [], 'pre': [], 'shown': None})
             # Every change of LastLapTime within the lap: (seconds, value).
             published = safe_float(row[i_last])
             if published is not None and published <= 0:
                 published = None
             if not state['seq'] or state['seq'][-1][1] != published:
-                state['seq'].append((state['age'], published))
-            state['n'] += 1
-            pct = safe_float(row[i_pct])
-            if pct is not None and pct > 0.5:
+                state['seq'].append((now - state['start'], published))
+            if pct > 0.5:
                 clock = safe_float(row[i_clock])
                 if clock is not None:
                     state['pre'] = state['pre'][-1:] + [(pct, clock)]
+                    state['shown'] = published
+
+    if finished is not None and (now - finished_at >= _MIN_TIME_FOR_LAST_LAP_UPDATE_S
+                                 or published != per_lap[finished]['shown']):
+        finished = None  # the sim had its say
 
     lap_times = {}
     for lap in sorted(per_lap):
@@ -349,18 +475,19 @@ def get_lap_times_from_ticks(csv_path):
         official = None
         if following is not None:
             official = _published_lap_time(following['seq'], estimate,
-                                           lap_times.get(lap - 1))
+                                           per_lap[lap]['shown'])
         if official is not None:
             lap_times[lap] = round(official, 3)
-        elif following is None or following['age'] < _MIN_TIME_FOR_LAST_LAP_UPDATE_S:
+        elif lap == finished:
             lap_times[lap] = round(estimate, 3)
         # else: the sim reported no valid time for this lap (reset, tow, …).
     return lap_times
 
 
-def _published_lap_time(following_seq, estimate, previous_lap_time):
+def _published_lap_time(following_seq, estimate, shown_before):
     """Pick the finished lap's official time out of the LastLapTime changes
-    seen during the lap that followed it. None if the sim published none."""
+    seen during the lap that followed it. None if the sim published none.
+    `shown_before` is the LastLapTime the lap itself ended with."""
     def matches(value):
         return (value is not None
                 and abs(value - estimate) <= LAP_TIME_MATCH_TOLERANCE_S)
@@ -372,11 +499,9 @@ def _published_lap_time(following_seq, estimate, previous_lap_time):
             return early
 
     # Otherwise it may already have been there on the first tick — unless
-    # that value is just the previous lap's time, not yet replaced.
+    # that value is just an earlier lap's time, not yet replaced.
     first = following_seq[0][1]
-    is_stale = (first is not None and previous_lap_time is not None
-                and round(first, 3) == previous_lap_time)
-    if matches(first) and not is_stale:
+    if matches(first) and first != shown_before:
         return first
     return None
 
@@ -413,11 +538,10 @@ def get_lap_times(session_dir):
 def get_lap_times_from_summary(session_dir):
     """Read per-lap times from `lap_summary.csv` in the session directory.
 
-    Returned keys are 0-based to match the tick-data `Lap` column
-    (`continuous_lap`). `data_logger.py` writes the summary `Lap` as
-    `continuous_lap + 1` (1-based for display), so we subtract one here
-    — that way callers can look up times by the same lap number they
-    find in `load_and_group_laps()` / `load_with_metadata()`.
+    Returned keys are 0-based to match the tick-data `Lap` column. Only old
+    recordings, whose ticks hold no lap times, are read here; their rows
+    are numbered from 1, so we subtract one — that way callers can look up
+    times by the same lap number they find in `load_with_metadata()`.
     """
     lap_times = {}
     summary_path = os.path.join(session_dir, 'lap_summary.csv')

@@ -5,25 +5,15 @@ two settings the plan needs: the reserve and whether refuelling is allowed.
 """
 
 from PySide6.QtCore import QLocale, QSettings, Signal
-from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLabel
+from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout
 
-from gui.style import dec
+from gui.style import dec, restyle, sized, text
 
-QSS = """
-QFrame#FuelPanel {border:1px solid #2b3541;background:#151b23;border-radius:8px}
-QLabel[role="caption"] {color:#a7b6c8;font-size:12px;font-weight:bold;letter-spacing:1.5px}
-QLabel[role="value"] {color:#ffffff;font-size:20px;font-weight:bold;font-family:Consolas,monospace}
-QLabel[role="value"][level="ok"] {color:#c0f55b}
-QLabel[role="value"][level="warn"] {color:#f5d06a}
-QLabel[role="value"][level="bad"] {color:#ff6b6b}
-QLabel[role="value"][level="none"] {color:#8190a3}
-QLabel[role="note"] {color:#a7b6c8;font-size:13px}
-"""
-LEVELS = {'reicht': 'ok', 'Reserve': 'warn', 'fehlt': 'bad', 'leer': 'bad'}
+LEVELS = {'reicht': 'good', 'Reserve': 'warn', 'fehlt': 'bad', 'leer': 'bad'}
 REFUEL = (('ungeklärt', None), ('erlaubt', True), ('verboten', False))
 STORED = {None: '', True: 'yes', False: 'no'}
-CAPTIONS = (('lap', 'STAND'), ('range', 'REICHWEITE'), ('rest', 'REST IM ZIEL'),
-            ('extra', '+1 RUNDE'), ('stop', 'STOPP'))
+CAPTIONS = (('lap', 'Stand'), ('range', 'Reichweite'), ('rest', 'Rest im Ziel'),
+            ('extra', 'Mit einer Runde mehr'), ('stop', 'Stopp'))
 NOTHING = '—'
 LEADER = 'eine Runde mehr durch den Führenden eingerechnet'
 UNTIMED = 'Boxenzeit nicht eingerechnet'
@@ -53,7 +43,7 @@ def texts(advice):
     if advice['rule']:  # no word on stops, not even 'none', where filling up is not known to be allowed
         out['note'] = out['note'] or advice['rule']
     elif first['stops'] == 0:
-        out['stop'] = ('keiner', 'ok')
+        out['stop'] = ('keiner', 'good')
     elif first['stops']:
         laps = (f"Runde {advice['stop_from']}" if advice['stop_from'] == advice['stop_to']
                 else f"Runde {advice['stop_from']}–{advice['stop_to']}")
@@ -83,48 +73,45 @@ class FuelPanel(QFrame):
 
     def __init__(self, parent=None, store=None):
         super().__init__(parent)
-        self.setObjectName("FuelPanel")
-        self.setStyleSheet(QSS)
+        self.setObjectName("card")
         self.store = store or QSettings("TelemetryLab", "Engineer")
 
         # Two columns, the stop across both: five values in one row need more width
         # than the left column of the Live tab has.
         grid = QGridLayout(self)
-        grid.setContentsMargins(16, 10, 16, 12)
+        grid.setContentsMargins(18, 10, 18, 12)
         grid.setHorizontalSpacing(24)
         grid.setVerticalSpacing(2)
         self.values = {}
         for place, (key, caption) in enumerate(CAPTIONS):
             row, column = 2 * (place // 2), place % 2
             span = 2 if key == 'stop' else 1
-            head = QLabel(caption)
-            head.setProperty('role', 'caption')
-            value = QLabel(NOTHING)
-            value.setProperty('role', 'value')
+            value = sized(text(NOTHING, 'figure'), 19)
             value.setProperty('level', 'none')
-            grid.addWidget(head, row, column, 1, span)
+            grid.addWidget(text(caption, 'kicker'), row, column, 1, span)
             grid.addWidget(value, row + 1, column, 1, span)
             self.values[key] = value
+        grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
 
-        self.note = QLabel('')
-        self.note.setProperty('role', 'note')
+        self.note = text('', 'muted')
         self.note.setWordWrap(True)
         row = QHBoxLayout()
+        row.setContentsMargins(0, 6, 0, 0)
         row.addWidget(self.note, 1)
         self.reserve = ReserveBox()
         self.reserve.setRange(0, 99)
         self.reserve.setSingleStep(.5)
         self.reserve.setDecimals(1)
         self.reserve.setSuffix(' l')
+        self.reserve.lineEdit().setTextMargins(8, 0, 0, 0)
         self.refuel = QComboBox()
         for label, _ in REFUEL:
             self.refuel.addItem(label)
         for caption, field in (('Reserve', self.reserve), ('Betankung', self.refuel)):
-            head = QLabel(caption)
-            head.setProperty('role', 'note')
-            row.addSpacing(12)
-            row.addWidget(head)
+            row.addSpacing(10)
+            row.addWidget(text(caption, 'muted'))
+            row.addSpacing(2)
             row.addWidget(field)
         grid.addLayout(row, 6, 0, 1, 2)
 
@@ -158,10 +145,6 @@ class FuelPanel(QFrame):
     def update_snapshot(self, snapshot):
         shown = texts(snapshot.get('fuel_plan'))
         self.note.setText(shown.pop('note'))
-        for key, (text, level) in shown.items():
-            label = self.values[key]
-            label.setText(text)
-            if label.property('level') != level:
-                label.setProperty('level', level)
-                label.style().unpolish(label)
-                label.style().polish(label)
+        for key, (value, level) in shown.items():
+            self.values[key].setText(value)
+            restyle(self.values[key], 'level', level)

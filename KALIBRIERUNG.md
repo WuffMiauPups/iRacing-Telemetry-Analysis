@@ -1,6 +1,6 @@
-# Data Center · Kalibrierung
+# Aufzeichnungen · Kalibrierung
 
-Das Data Center scannt beim Start und alle 45 Sekunden, solange die Anwendung läuft. Beim nächsten Start holt es verpasste Aufzeichnungen nach. Unter „iRacing-Ordner“ den Ordner mit telemetry und setups auswählen. IBTs in Unterordnern werden ebenfalls erfasst. Unter „Hinweise“ stehen unter anderem leere CSV-Dateien und noch nicht abgeschlossene IBTs. Ein späterer Scan versucht sie erneut. Originale bleiben am Speicherort.
+Die Seite Aufzeichnungen scannt beim Start und alle 45 Sekunden, solange die Anwendung läuft. Beim nächsten Start holt sie verpasste Aufzeichnungen nach. Unter „iRacing-Ordner“ den Ordner mit telemetry und setups auswählen. IBTs in Unterordnern werden ebenfalls erfasst. Unter „Hinweise“ stehen unter anderem leere CSV-Dateien und noch nicht abgeschlossene IBTs. Ein späterer Scan versucht sie erneut. Originale bleiben am Speicherort.
 
 ## Vergleich
 

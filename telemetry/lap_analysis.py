@@ -11,9 +11,9 @@ import numpy as np
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-import matplotlib.colors as mcolors
 from matplotlib.gridspec import GridSpec
 
+from telemetry import theme
 from telemetry.lap_data import (
     CHANNELS,
     RESAMPLE_POINTS,
@@ -21,10 +21,20 @@ from telemetry.lap_data import (
     load_with_metadata,
     drop_fragments,
     filter_laps,
+    lap_channel,
+    lap_labels,
+    lap_spread,
+    resample,
     resample_lap as _resample_lap,
     find_best_lap,
     get_lap_times as _get_lap_times,
 )
+from telemetry.mini_sectors import lap_time_curve
+
+
+def _legend(ax, count):
+    ax.legend(loc='upper right', fontsize=7, ncol=min(count, 5), facecolor=theme.PANEL, edgecolor='none',
+              labelcolor=theme.TEXT)
 
 
 def _find_best_lap(_laps_data, lap_times):
@@ -74,6 +84,7 @@ def generate_lap_analysis(session_dir, include_all=False):
 
     # Drop laps with too little data first (pit laps, resets, aborted).
     sized = drop_fragments(laps_data, lap_meta)
+    labels = lap_labels(sized, lap_meta)
 
     # Then apply outlap/inlap/start/finish filtering.
     valid_laps, skip_reasons = filter_laps(sized, lap_meta, race_bounds,
@@ -81,7 +92,7 @@ def generate_lap_analysis(session_dir, include_all=False):
 
     if skip_reasons:
         print(f"[lap_analysis] skipped {len(skip_reasons)} lap(s): "
-              + ", ".join(f"R{k}={v}" for k, v in sorted(skip_reasons.items())))
+              + ", ".join(f"{labels[k]}={v}" for k, v in sorted(skip_reasons.items())))
 
     if len(valid_laps) < 1:
         print("[lap_analysis] no laps remain after filtering; "
@@ -102,62 +113,46 @@ def generate_lap_analysis(session_dir, include_all=False):
     if best_lap is None and lap_nums:
         best_lap = lap_nums[0]
 
-    # --- Color scheme ---
-    # Best lap = bright green, others colored by lap number
+    # The best lap stands out, the others go from dark to light in driving order
     n_laps = len(lap_nums)
-    cmap = plt.cm.coolwarm
-    lap_colors = {}
-    for i, lap_num in enumerate(lap_nums):
-        if lap_num == best_lap:
-            lap_colors[lap_num] = '#00FF66'  # Bright green
-        else:
-            lap_colors[lap_num] = cmap(i / max(n_laps - 1, 1))
+    lap_colors = dict(zip(lap_nums, theme.laps(n_laps)))
+    lap_colors[best_lap] = theme.YOU
 
     # --- Create figure ---
     # Main channels + consistency subplot for each
     active_channels = []
     for col, name, unit, inv in CHANNELS:
+        if col == 'LapDeltaToBestLap':
+            # The sim's own delta refers to the best lap at the time of
+            # driving: not even the best lap of the recording ends at zero.
+            curves = _delta_to_best(valid_laps, lap_times, best_lap)
+        else:
+            curves = {ln: lap_channel(valid_laps[ln], col) for ln in lap_nums}
         # Check if any lap has data for this channel
-        has_data = False
-        for lap_num in lap_nums[:3]:  # Check first 3 laps
-            pct, vals = _resample_lap(valid_laps[lap_num], col)
-            if pct is not None:
-                has_data = True
-                break
-        if has_data:
-            active_channels.append((col, name, unit, inv))
+        curves = {ln: curve for ln, curve in curves.items() if len(curve[0]) >= 10}
+        if curves:
+            active_channels.append((col, name, unit, inv, curves))
 
     n_channels = len(active_channels)
     if n_channels == 0:
         return None
 
     # Each channel gets 2 rows: main plot (3 units) + consistency band (1 unit)
-    fig = plt.figure(figsize=(18, 3.5 * n_channels))
-    fig.patch.set_facecolor('#1a1a2e')
+    fig = theme.figure(plt.figure(figsize=(18, 3.5 * n_channels)))
 
     gs = GridSpec(n_channels * 2, 1, height_ratios=[3, 1] * n_channels,
                   hspace=0.08)
 
-    for ch_idx, (col, name, unit, inv) in enumerate(active_channels):
+    for ch_idx, (col, name, unit, inv, curves) in enumerate(active_channels):
         ax_main = fig.add_subplot(gs[ch_idx * 2])
         ax_band = fig.add_subplot(gs[ch_idx * 2 + 1], sharex=ax_main)
 
-        # Style axes
         for ax in [ax_main, ax_band]:
-            ax.set_facecolor('#16213e')
-            ax.tick_params(colors='white', labelsize=8)
-            ax.grid(True, alpha=0.15, color='white')
-            for spine in ax.spines.values():
-                spine.set_color('#333333')
+            theme.axes(ax)
 
         # --- Main overlay plot ---
-        all_resampled = []
-        common_pcts = None
-
-        for lap_num in lap_nums:
-            pcts, vals = _resample_lap(valid_laps[lap_num], col)
-            if pcts is None:
-                continue
+        for lap_num, curve in curves.items():
+            pcts, vals = resample(*curve)
 
             is_best = (lap_num == best_lap)
             color = lap_colors[lap_num]
@@ -166,90 +161,61 @@ def generate_lap_analysis(session_dir, include_all=False):
             zorder = 10 if is_best else 1
 
             # Label with lap time if available
-            lt = lap_times.get(lap_num)
-            label = f'R{lap_num}'
-            if lt:
-                mins = int(lt // 60)
-                secs = lt % 60
-                label += f' ({mins}:{secs:05.2f})'
-            if is_best:
-                label += ' BEST'
+            label = theme.lap(labels[lap_num], lap_times.get(lap_num), *['beste Runde'] * is_best)
 
             ax_main.plot(pcts, vals, color=color, linewidth=lw,
                         alpha=alpha, zorder=zorder, label=label)
-
-            all_resampled.append(vals)
-            if common_pcts is None:
-                common_pcts = pcts
 
         if inv:
             ax_main.invert_yaxis()
 
         # Y label
         unit_str = f' [{unit}]' if unit else ''
-        ax_main.set_ylabel(f'{name}{unit_str}', color='white', fontsize=10,
-                          fontweight='bold')
+        ax_main.set_ylabel(f'{name}{unit_str}', fontsize=10)
 
         # Legend (compact, outside)
         if ch_idx == 0:
-            leg = ax_main.legend(loc='upper right', fontsize=7,
-                                ncol=min(n_laps, 5),
-                                facecolor='#1a1a2e', edgecolor='#333333',
-                                labelcolor='white')
+            _legend(ax_main, n_laps)
 
         # Hide x labels on main plot (shared with band below)
         ax_main.tick_params(labelbottom=False)
 
         # --- Consistency band ---
-        if len(all_resampled) >= 2 and common_pcts is not None:
-            stacked = np.array(all_resampled)
-            mean_vals = np.mean(stacked, axis=0)
-            std_vals = np.std(stacked, axis=0)
-            min_vals = np.min(stacked, axis=0)
-            max_vals = np.max(stacked, axis=0)
+        band_pcts, std_vals = lap_spread(curves.values())
+        if np.isfinite(std_vals).any():
+            band_pcts = band_pcts * 100
 
             # Plot standard deviation as colored band
-            # Color by magnitude: green=consistent, red=inconsistent
-            # Normalize std relative to the channel's range
-            val_range = np.ptp(mean_vals) if np.ptp(mean_vals) > 0 else 1
-            norm_std = std_vals / val_range
+            ax_band.fill_between(band_pcts, 0, std_vals,
+                                color=theme.OTHER, alpha=0.35, linewidth=0)
+            ax_band.plot(band_pcts, std_vals, color=theme.OTHER, linewidth=0.8)
 
-            # Create color-mapped fill
-            ax_band.fill_between(common_pcts, 0, std_vals,
-                                color='#ff4444', alpha=0.4)
-            ax_band.plot(common_pcts, std_vals, color='#ff6666',
-                        linewidth=0.8, alpha=0.8)
-
-            # Also show min-max range as lighter band
-            ax_band.fill_between(common_pcts, std_vals, std_vals * 0,
-                                alpha=0.1, color='white')
-
-            ax_band.set_ylabel('StdDev', color='#888888', fontsize=8)
+            ax_band.set_ylabel('Streuung', fontsize=8)
             ax_band.set_ylim(bottom=0)
 
-            # Mark high-inconsistency zones
-            threshold = np.percentile(std_vals, 85)
+            # Mark high-inconsistency zones, the worst 15 % of the track
+            common_pcts = np.linspace(0, 100, RESAMPLE_POINTS)
+            std_vals = np.interp(common_pcts, band_pcts, std_vals)
+            threshold = np.nanpercentile(std_vals, 85)
             high_std_mask = std_vals > threshold
             if any(high_std_mask):
                 ax_band.fill_between(common_pcts, 0, std_vals,
                                     where=high_std_mask,
-                                    color='#ff0000', alpha=0.3)
+                                    color=theme.LOSS, alpha=0.8, linewidth=0)
         else:
-            ax_band.set_ylabel('StdDev', color='#888888', fontsize=8)
-            ax_band.text(50, 0.5, 'Nicht genug Runden fuer Varianz',
-                        color='#555555', ha='center', fontsize=8,
+            ax_band.set_ylabel('Streuung', fontsize=8)
+            ax_band.text(0.5, 0.5, 'Zu wenige Runden für eine Streuung',
+                        color=theme.MUTED, ha='center', fontsize=8,
                         transform=ax_band.transAxes)
 
         # X label only on bottom
         if ch_idx == n_channels - 1:
-            ax_band.set_xlabel('Streckenposition [%]', color='white',
-                             fontsize=11)
+            ax_band.set_xlabel('Position auf der Strecke in %', fontsize=11)
         else:
             ax_band.tick_params(labelbottom=False)
 
     # --- Title ---
-    fig.suptitle('Rundenanalyse - Alle Runden im Vergleich',
-                 color='white', fontsize=16, fontweight='bold', y=0.995)
+    fig.suptitle('Alle Runden im Vergleich', color=theme.INK, fontsize=16, y=0.9)
 
     # Save
     output_path = os.path.join(session_dir, 'lap_analysis.png')
@@ -259,7 +225,7 @@ def generate_lap_analysis(session_dir, include_all=False):
 
     # --- Generate delta-to-best plot ---
     _generate_delta_plot(session_dir, valid_laps, lap_nums, best_lap,
-                         lap_colors, lap_times)
+                         lap_colors, lap_times, labels)
 
     # --- Mini-sector analysis ---
     try:
@@ -274,12 +240,12 @@ def generate_lap_analysis(session_dir, include_all=False):
                         for ln in lap_nums}
         tb_total, donors = compute_theoretical_best(laps_sectors)
         render_sector_plot(session_dir, laps_sectors, lap_times, best_lap,
-                            tb_total, donors)
+                            tb_total, donors, labels)
         if tb_total is not None:
             mins = int(tb_total // 60)
             secs = tb_total - mins * 60
             print(f"[lap_analysis] Theoretische Bestzeit: {mins}:{secs:05.2f}  "
-                  f"(Sektor-Donors: {donors})")
+                  f"(Sektor-Donors: {' '.join(labels[d] for d in donors)})")
     except Exception as e:
         print(f"[lap_analysis] mini_sectors failed: {e}", file=sys.stderr)
 
@@ -303,8 +269,28 @@ def generate_lap_analysis(session_dir, include_all=False):
     return output_path
 
 
+def _delta_to_best(laps, lap_times, best_lap):
+    """Time delta of every lap to the best one: {lap: (positions, seconds)}.
+
+    Taken from the laps' own clocks, so a lap whose clock did not run is missing.
+    """
+    curves = {}
+    for lap, ticks in laps.items():
+        pcts, seconds = lap_time_curve(ticks, lap_time=lap_times.get(lap))
+        if pcts is not None and (pcts[0] == 0 or pcts[-1] == 1):
+            curves[lap] = pcts, seconds
+
+    deltas = {}
+    if best_lap in curves:
+        for lap, (pcts, seconds) in curves.items():
+            delta = seconds - np.interp(pcts, *curves[best_lap], left=np.nan, right=np.nan)
+            shared = np.isfinite(delta)
+            deltas[lap] = np.array(pcts)[shared], delta[shared]
+    return deltas
+
+
 def _generate_delta_plot(session_dir, valid_laps, lap_nums, best_lap,
-                         lap_colors, lap_times):
+                         lap_colors, lap_times, labels):
     """Generate a separate plot showing time delta to best lap at each track position.
 
     For each channel, calculates: value_this_lap - value_best_lap
@@ -335,18 +321,14 @@ def _generate_delta_plot(session_dir, valid_laps, lap_nums, best_lap,
 
     fig, axes = plt.subplots(len(delta_channels), 1, figsize=(18, 3 * len(delta_channels)),
                               sharex=True)
-    fig.patch.set_facecolor('#1a1a2e')
+    theme.figure(fig)
 
     if len(delta_channels) == 1:
         axes = [axes]
 
     for ch_idx, (col, name, unit) in enumerate(delta_channels):
         ax = axes[ch_idx]
-        ax.set_facecolor('#16213e')
-        ax.tick_params(colors='white', labelsize=8)
-        ax.grid(True, alpha=0.15, color='white')
-        for spine in ax.spines.values():
-            spine.set_color('#333333')
+        theme.axes(ax)
 
         if col not in best_data:
             continue
@@ -361,45 +343,26 @@ def _generate_delta_plot(session_dir, valid_laps, lap_nums, best_lap,
             if pcts is None:
                 continue
 
-            # Resample to match best lap's pct grid
-            vals_aligned = np.interp(best_pcts, pcts, vals)
+            # Resample to match best lap's pct grid; nothing where the lap
+            # was not driven
+            vals_aligned = np.interp(best_pcts, pcts, vals, left=np.nan, right=np.nan)
             delta = vals_aligned - best_vals
 
-            color = lap_colors[lap_num]
-            lt = lap_times.get(lap_num)
-            label = f'R{lap_num}'
-            if lt:
-                mins = int(lt // 60)
-                secs = lt % 60
-                label += f' ({mins}:{secs:05.2f})'
-
-            ax.plot(best_pcts, delta, color=color, linewidth=1.0,
-                   alpha=0.7, label=label)
+            ax.plot(best_pcts, delta, color=lap_colors[lap_num], linewidth=1.0,
+                   alpha=0.7, label=theme.lap(labels[lap_num], lap_times.get(lap_num)))
 
         # Zero line (= best lap)
-        ax.axhline(y=0, color='#00FF66', linewidth=1.5, linestyle='--',
-                   alpha=0.8, label=f'Best (R{best_lap})')
+        ax.axhline(y=0, color=theme.YOU, linewidth=1.5,
+                   label=theme.lap(labels[best_lap], None, 'beste Runde'))
 
-        # Color zones: green above 0 (faster than best = shouldn't happen much for speed)
-        # For speed: positive delta = faster than best in that spot
-        ax.fill_between(best_pcts, 0, ax.get_ylim()[1] if ax.get_ylim()[1] > 0 else 10,
-                        alpha=0.03, color='green')
-        ax.fill_between(best_pcts, ax.get_ylim()[0] if ax.get_ylim()[0] < 0 else -10, 0,
-                        alpha=0.03, color='red')
-
-        ax.set_ylabel(f'{name} [{unit}]', color='white', fontsize=10,
-                      fontweight='bold')
+        ax.set_ylabel(f'{name} [{unit}]', fontsize=10)
 
         if ch_idx == 0:
-            ax.legend(loc='upper right', fontsize=7,
-                     ncol=min(len(lap_nums), 5),
-                     facecolor='#1a1a2e', edgecolor='#333333',
-                     labelcolor='white')
+            _legend(ax, len(lap_nums))
 
-    axes[-1].set_xlabel('Streckenposition [%]', color='white', fontsize=11)
+    axes[-1].set_xlabel('Position auf der Strecke in %', fontsize=11)
 
-    fig.suptitle(f'Delta zur besten Runde (R{best_lap})',
-                 color='white', fontsize=16, fontweight='bold', y=0.995)
+    fig.suptitle(f'Unterschied zur besten Runde, {labels[best_lap]}', color=theme.INK, fontsize=16, y=0.93)
 
     output_path = os.path.join(session_dir, 'lap_delta_analysis.png')
     plt.savefig(output_path, dpi=150, facecolor=fig.get_facecolor(),

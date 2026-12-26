@@ -59,15 +59,13 @@ def finish(d):
     return None,None
 
 
-def index_races(db, stop):
+def index_races(db):
     """Backfill existing catalogues without reimporting every lap."""
     from telemetry.garage import stamp
     rows = db.execute("""SELECT f.path,f.stamp FROM files f
         LEFT JOIN race_results r ON r.path=f.path AND r.stamp=f.stamp
         WHERE f.kind='IBT' AND f.mode='Race' AND f.error='' AND r.path IS NULL""").fetchall()
     for path,sig in rows:
-        if stop():
-            return
         try:
             path = Path(path)
             if stamp(path)!=sig:

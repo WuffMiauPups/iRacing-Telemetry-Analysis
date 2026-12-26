@@ -2,6 +2,7 @@ import json
 import os
 import re
 
+import config
 
 # Database folder next to this file's package
 DB_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'track_db')
@@ -42,7 +43,8 @@ def save_track(track_key, normalized_points, sector_splits=None):
     Args:
         track_key: e.g. 'Hockenheimring Baden-Württemberg - Grand Prix'
         normalized_points: List of (pct, x, y) tuples from TrackMapper
-        sector_splits: Optional list of pct boundaries for non-default sectors
+        sector_splits: Optional list of pct boundaries for non-default sectors,
+            by default those of the layout this one replaces
     """
     os.makedirs(DB_DIR, exist_ok=True)
 
@@ -52,13 +54,15 @@ def save_track(track_key, normalized_points, sector_splits=None):
     data = {
         'track_name': track_key,
         'point_count': len(normalized_points),
-        'points': [[pct, x, y] for pct, x, y in normalized_points],
+        'points': [[round(value, 5) for value in point] for point in normalized_points],
     }
+    if sector_splits is None:
+        sector_splits = load_sector_splits(track_key)
     if sector_splits:
         data['sector_splits'] = list(sector_splits)
 
     with open(filepath, 'w', encoding='utf-8') as f:
-        json.dump(data, f, indent=2)
+        json.dump(data, f)
 
     return filepath
 
@@ -66,7 +70,8 @@ def save_track(track_key, normalized_points, sector_splits=None):
 def load_track(track_key):
     """Load a track layout from the database.
 
-    Returns list of (pct, x, y) tuples, or None if not found.
+    Returns list of (pct, x, y) tuples, or None if not found or part of the
+    lap is missing, as in the layouts of older versions.
     """
     filename = _sanitize_filename(track_key) + '.json'
     filepath = os.path.join(DB_DIR, filename)
@@ -79,7 +84,9 @@ def load_track(track_key):
             data = json.load(f)
 
         points = [(p[0], p[1], p[2]) for p in data['points']]
-        return points
+        pcts = [p[0] for p in points]
+        gaps = (b - a for a, b in zip(pcts, pcts[1:] + [pcts[0] + 1]))
+        return points if max(gaps) <= config.TRACK_MAX_GAP else None
     except Exception:
         return None
 

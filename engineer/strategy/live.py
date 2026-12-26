@@ -6,10 +6,10 @@ recording, and makes its forecast with the function the replay uses.
 """
 
 import config
-from engineer.replay.fuel import UNLIMITED, forecast
+from engineer.replay.fuel import forecast
 from engineer.replay.race import CHECKERED, GATHERING, NEEDED, RACING, green_past_line, left_line
 
-CHANNELS = NEEDED + ('SessionTimeRemain', 'SessionLapsTotal', 'IsOnTrack')
+CHANNELS = NEEDED + ('SessionTimeRemain', 'SessionLapsRemainEx', 'IsOnTrack')
 LIMIT = config.TICK_STAGNATION_S  # seconds without a tick after which the app takes the sim for gone
 
 NO_DATA = 'keine Daten'
@@ -18,7 +18,6 @@ WAITING = 'Rennen nicht gestartet'
 FINISHED = 'Ziel erreicht'
 REFUELLED = 'getankt, neue Prognose an der nächsten Linie'
 RISEN = .05  # litres above the lowest level since the last line that only filling up explains
-FIXED = 'Rennen über eine feste Rundenzahl werden noch nicht ausgewertet'
 
 
 def sample(tick):
@@ -75,13 +74,10 @@ class LiveFuel:
         both = before is not None and inside and before[0]
         crossed = both and before[1] > .9 and position < .1
         beyond = both and not crossed and not self.points and green_past_line(before[2], state, position)
-        if not (crossed or beyond) or self.note in (FINISHED, FIXED):
+        if not (crossed or beyond) or self.note == FINISHED:
             return None
         if not self.points:
             if state != RACING:
-                return None
-            if values['SessionLapsTotal'] < UNLIMITED:
-                self.note = FIXED
                 return None
         elif not left:
             return None
@@ -95,7 +91,8 @@ class LiveFuel:
         if self.pit and self.points[1:]:
             self.points[-1]['pit'] = True
         self.left, self.pit, self.low, self.filled = False, False, fuel, False
-        self.row, self.note = forecast(self.points, float(values['SessionTimeRemain'])), None
+        self.row = forecast(self.points, float(values['SessionTimeRemain']), values['SessionLapsRemainEx'])
+        self.note = None
         return self.row
 
     def latest(self, now, limit=LIMIT):

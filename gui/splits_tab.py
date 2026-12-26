@@ -1,4 +1,4 @@
-"""Lap times of the five driver levels, from downloaded race results.
+"""Lap times of the five driver levels, from downloaded race results, and the driver's own beside them.
 
 The 60 Hz reader runs in this process and loses ticks if another thread keeps
 the interpreter for more than 50 ms. Two things here would: reading a long lap
@@ -7,21 +7,24 @@ of cells, so the list only works out the visible ones.
 """
 import math
 import sys
+from datetime import date
 from pathlib import Path
 from statistics import median
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPointF, QProcess, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLineEdit,
-                               QScrollArea, QSplitter, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
-                               QTabBar, QTableView, QTableWidgetItem, QToolTip, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, QHBoxLayout, QHeaderView,
+                               QLineEdit, QScrollArea, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate,
+                               QStyleOptionViewItem, QTabBar, QTableView, QTableWidgetItem, QToolTip, QVBoxLayout, QWidget)
 
 import stufenzeiten as sz
 from gui.garage_tab import button, clock, label, table
-from gui.style import LIME, MUTED, dec, icon, text
+from gui.style import HOVER, dec, font, icon, picture, text
+from gui.track_outline import TrackOutline
+from telemetry import own_times
+from telemetry.names import short
+from telemetry.theme import INK, LEVELS as RAMP, LINE, MUTED, ON_YOU, PANEL, YOU, mix
 
-INK, CARD, HAIR, TOP5 = "#f2f6fc", "#151b23", "#2a3440", "#69ceff"
-RAMP = ("#566a45", "#6f8b4c", "#8aad52", "#a5d157", LIME)  # slow to fast, one hue
 NAMES = [name for name, _, _ in sz.STUFEN]
 RANGES = [f"{low}–{high - 1}" if low and high < 10**6 else f"ab {low}" if low else f"unter {high}"
           for _, low, high in sz.STUFEN]
@@ -29,7 +32,12 @@ SHORT = [name.replace("Fortgeschritten", "Fortgeschr.") for name in NAMES]
 METHOD = ("Typisch ist der Median der Fahrer einer Stufe, eingeteilt nach dem iRating vor dem Rennen. Renn-Pace ist der "
           "Median der sauberen Runden, ohne Startrunde, Vorfälle und Boxenstopps. Top 5 sind die ersten fünf im Ziel, "
           "eingeteilt nach dem iRating-Schnitt des Splits. Nur trockene Rennen, Zeiten über 107 % der schnellsten zählen "
-          f"nicht. * unter {sz.MIN_ZEITEN} Fahrer, unsicher.")
+          f"nicht. * unter {sz.MIN_ZEITEN} Fahrer, unsicher.\n"
+          "Deine Zeiten kommen aus deinen iRacing-Aufzeichnungen und sind genauso gerechnet: je Quali und je Rennen eine "
+          "Zeit, im Schnitt heißt der Median davon. Runden mit Vorfall zählen nicht.")
+SESSIONS = dict(quali=("Quali", "Qualis"), beste=("Rennen", "Rennen"), pace=("Rennen", "Rennen"))
+WHERE = dict(race="Rennen", quali="Quali", other="Training")
+OWN = 2  # the column with the driver's own time
 
 
 def count(n):
@@ -67,15 +75,34 @@ def reference(values):
     return next((v for v in reversed(values) if v["n"] >= sz.MIN_ZEITEN), None)
 
 
-def put(view, rows):
-    """Fill a small table and make it as high as its rows."""
+def standing(time, values):
+    """Where a time stands: the best level whose typical driver is no faster, the next one up and the gap to it."""
+    sure = [(i, v["zeit"]) for i, v in enumerate(values) if v["n"] >= sz.MIN_ZEITEN]
+    level = max((i for i, t in sure if t >= time), default=None)
+    ahead = min((i for i, t in sure if t < time and (level is None or i > level)), default=None)
+    return level, ahead, None if ahead is None else time - dict(sure)[ahead]
+
+
+def verdict(time, values):
+    level, ahead, gap = standing(time, values)
+    if ahead is None:
+        return "" if level is None else f"schneller als ein typischer {NAMES[level]}"
+    to_go = f"{dec(gap, '.3f')} s bis {NAMES[ahead]}"
+    return to_go if level is None else f"Niveau {NAMES[level]}\n{to_go}"
+
+
+def put(view, rows, own_row=None, own_column=None):
+    """Fill a small table and make it as high as its rows. The driver's own row or column stands out."""
     view.setRowCount(len(rows))
     for i, contents in enumerate(rows):
         for j, content in enumerate(contents):
             cell = QTableWidgetItem(content)
-            cell.setTextAlignment(Qt.AlignCenter)
+            cell.setTextAlignment(Qt.AlignCenter if j else Qt.AlignLeft | Qt.AlignVCenter)
+            cell.setFont(font(13, QFont.Medium) if j else font(13, QFont.DemiBold, "Segoe UI"))
             if content == "—" or content.endswith("*"):
                 cell.setForeground(QColor(MUTED))
+            elif own_row == i or own_column == j:
+                cell.setForeground(QColor(YOU))
             view.setItem(i, j, cell)
     fit(view)
 
@@ -83,14 +110,15 @@ def put(view, rows):
 def fit(view):
     """As high as its rows, plus the scroll bar it needs in a narrow window."""
     bar = view.horizontalScrollBar()
-    view.setFixedHeight(view.horizontalHeader().sizeHint().height() + view.rowHeight(0) * view.rowCount() + 2
+    view.setFixedHeight(view.horizontalHeader().sizeHint().height() + view.rowHeight(0) * view.rowCount() + 14
                         + (bar.sizeHint().height() if bar.maximum() else 0))
 
 
 class Overview(QAbstractTableModel):
-    """One row per combination: dict(kombi, season, values, races, cars)."""
+    """One row per combination: dict(kombi, season, values, races, cars, own, level)."""
     resorted = Signal()
-    HEAD = ["Klasse", "Strecke", *(f"{a}\n{b}" for a, b in zip(SHORT, RANGES)), "Rennen"]
+    HEAD = ["Klasse", "Strecke", "Du", *(f"{a}\n{b}" for a, b in zip(SHORT, RANGES)), "Rennen"]
+    FIRST = OWN + 1  # the column of the first level
 
     def __init__(self):
         super().__init__()
@@ -104,23 +132,35 @@ class Overview(QAbstractTableModel):
 
     def headerData(self, section, orientation, role=Qt.DisplayRole):
         if orientation == Qt.Horizontal and role == Qt.DisplayRole:
-            return self.HEAD[section]
+            return "  " * (section < OWN) + self.HEAD[section]
+        if orientation == Qt.Horizontal and role == Qt.TextAlignmentRole and section < OWN:
+            return Qt.AlignLeft | Qt.AlignVCenter
 
     def data(self, index, role=Qt.DisplayRole):
         row, column = self.rows[index.row()], index.column()
         (group, *place), races = row["kombi"], column == len(self.HEAD) - 1
         if column < 2:
             if role == Qt.UserRole:  # two lines, see TwoLines
-                return place if column else [group, season_name(row["season"])]
+                return [short(place[0]), place[1]] if column else [group, season_name(row["season"])]
             if role == Qt.ToolTipRole:
                 return " · ".join(filter(None, place)) if column else ", ".join(row["cars"])
         elif role == Qt.TextAlignmentRole:
             return Qt.AlignCenter
+        elif role == Qt.FontRole:
+            return font(14, QFont.DemiBold if column == OWN else QFont.Medium)
+        elif column == OWN:
+            own = row["own"]
+            if role == Qt.DisplayRole:
+                return clock(own["zeit"]) if own else "—"
+            if role == Qt.ForegroundRole:
+                return QColor(YOU if own and own["here"] else MUTED)
+            if role == Qt.ToolTipRole and own:
+                return own["source"]
         elif role == Qt.DisplayRole:
-            return count(row["races"]) if races else shown(row["values"][column - 2])
+            return count(row["races"]) if races else shown(row["values"][column - self.FIRST])
         elif role == Qt.ToolTipRole and not races:
-            return row["values"][column - 2]["source"]
-        elif role == Qt.ForegroundRole and not races and row["values"][column - 2]["n"] < sz.MIN_ZEITEN:
+            return row["values"][column - self.FIRST]["source"]
+        elif role == Qt.ForegroundRole and not races and row["values"][column - self.FIRST]["n"] < sz.MIN_ZEITEN:
             return QColor(MUTED)
 
     def sort(self, column, order=Qt.AscendingOrder):
@@ -129,10 +169,12 @@ class Overview(QAbstractTableModel):
         self.resorted.emit()
 
     def key(self, row):
-        group, track, variant = (part.casefold() for part in row["kombi"])
+        group, track, variant = (part.casefold() for part in (row["kombi"][0], short(row["kombi"][1]), row["kombi"][2]))
         if self.column < 2:
             return (track, variant, group) if self.column else (group, track, variant)
-        return row["races"] if self.column == len(self.HEAD) - 1 else row["values"][self.column - 2]["zeit"]
+        if self.column == OWN:
+            return row["own"] and row["own"]["zeit"]
+        return row["races"] if self.column == len(self.HEAD) - 1 else row["values"][self.column - self.FIRST]["zeit"]
 
     def show_rows(self, rows):
         self.beginResetModel()
@@ -151,11 +193,11 @@ class Header(QHeaderView):
         super().paintSection(p, rect, section)
         p.restore()
         if section == self.sortIndicatorSection():
-            x, y = rect.center().x() + .5, rect.top() + 5
+            x, y = rect.left() + 26 if section < OWN else rect.center().x() + .5, rect.top() + 5
             tip, base = (y, y + 4) if self.sortIndicatorOrder() == Qt.AscendingOrder else (y + 4, y)
             p.setRenderHint(QPainter.Antialiasing)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(LIME))
+            p.setBrush(QColor(INK))
             p.drawPolygon([QPointF(x - 4, base), QPointF(x + 4, base), QPointF(x, tip)])
 
 
@@ -169,29 +211,56 @@ class TwoLines(QStyledItemDelegate):
         first, second = index.data(Qt.UserRole)
         for line, color, weight, size, align in ((first, INK, QFont.DemiBold, 13, Qt.AlignTop),
                                                  (second, MUTED, QFont.Normal, 12, Qt.AlignBottom)):
-            font = QFont(option.font)
-            font.setPixelSize(size)
-            font.setWeight(weight)
-            p.setFont(font)
+            p.setFont(font(size, weight, "Segoe UI"))
             p.setPen(QColor(color))
             p.drawText(box, align | Qt.AlignLeft, p.fontMetrics().elidedText(line, Qt.ElideRight, box.width()))
         p.restore()
 
 
+class Time(QStyledItemDelegate):
+    """A time of the overview. The level the driver has reached stands on orange ground."""
+    def paint(self, p, option, index):
+        row = index.model().rows[index.row()]
+        cell = QStyleOptionViewItem(option)
+        self.initStyleOption(cell, index)
+        cell.text = ""
+        cell.widget.style().drawControl(QStyle.CE_ItemViewItem, cell, p, cell.widget)
+        p.save()
+        if row["level"] is not None and index.column() == Overview.FIRST + row["level"]:
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(mix(YOU, PANEL, .24)))
+            p.drawRoundedRect(QRectF(option.rect).adjusted(3, 9, -3, -9), 7, 7)
+        p.setFont(index.data(Qt.FontRole))
+        p.setPen(index.data(Qt.ForegroundRole) or QColor(INK))
+        p.drawText(option.rect, Qt.AlignCenter, index.data())
+        p.restore()
+
+
+class Table(QTableView):
+    """Class and track share what the times leave, but never get less than most names need."""
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        room = self.viewport().width() - sum(self.columnWidth(i) for i in range(OWN, self.model().columnCount()))
+        group = max(96, min(200, room * 2 // 5))
+        self.setColumnWidth(0, group)
+        self.setColumnWidth(1, max(120, room - group))
+
+
 class LevelChart(QFrame):
-    """One row per level on a common time axis: how the drivers spread, and the top five of a split."""
-    LEFT, RIGHT, TOP, ROW, AXIS, LEGEND = 132, 116, 8, 47, 24, 30
+    """One row per level on a common time axis: how the drivers spread, the top five of a split, and the driver."""
+    LEFT, RIGHT, TOP, ROW, AXIS, LEGEND = 136, 118, 38, 47, 26, 34
 
     def __init__(self):
         super().__init__(objectName="card")
-        self.levels, self.kind, self.picked, self.hover = [], "beste", [], None
+        self.levels, self.kind, self.picked, self.own, self.hover = [], "beste", [], None, None
         self.setMouseTracking(True)
         self.setMinimumWidth(400)
         self.setFixedHeight(self.TOP + len(NAMES) * self.ROW + self.AXIS + self.LEGEND)
 
-    def show_levels(self, levels, kind, picked):
-        """picked: per level the time to write on the right."""
-        self.levels, self.kind, self.picked = levels, kind, picked
+    def show_levels(self, levels, kind, picked, own=None):
+        """picked: per level the time to write on the right. own: the driver's time, if there is one."""
+        self.levels, self.kind, self.picked, self.own = levels, kind, picked, own
         self.update()
 
     def paintEvent(self, event):
@@ -200,11 +269,8 @@ class LevelChart(QFrame):
         with QPainter(self) as p:
             p.setRenderHint(QPainter.Antialiasing)
 
-            def write(x, y, width, line, size=12, color=MUTED, bold=False, align=Qt.AlignLeft):
-                font = QFont("Segoe UI")
-                font.setPixelSize(size)
-                font.setWeight(QFont.DemiBold if bold else QFont.Normal)
-                p.setFont(font)
+            def write(x, y, width, line, size=12, color=MUTED, bold=False, align=Qt.AlignLeft, figures=False):
+                p.setFont(font(size, QFont.DemiBold if bold else QFont.Normal, *([] if figures else ["Segoe UI"])))
                 p.setPen(QColor(color))
                 p.drawText(QRectF(x, y - 12, width, 24), align | Qt.AlignVCenter, line)
 
@@ -214,20 +280,23 @@ class LevelChart(QFrame):
                 p.drawRoundedRect(QRectF(x, y - height / 2, width, height), radius, radius)
 
             def median_mark(x, y):
-                bar(x - 3.5, y, 7, 24, CARD)
+                bar(x - 3.5, y, 7, 24, PANEL)
                 bar(x - 1.5, y, 3, 24, INK)
 
             def top_mark(x, y):
                 p.setPen(Qt.NoPen)
-                for radius, color in ((7, CARD), (5, TOP5)):
-                    p.setBrush(QColor(color))
-                    p.drawEllipse(QPointF(x, y), radius, radius)
+                p.setBrush(QColor(PANEL))
+                p.drawEllipse(QPointF(x, y), 7.5, 7.5)
+                p.setPen(QPen(QColor(INK), 2))
+                p.drawEllipse(QPointF(x, y), 4.5, 4.5)
 
             marks = [t for v in values if v["n"] for t in
                      ([v["p10"], v["p90"]] if v["n"] >= sz.MIN_ZEITEN else [v["zeit"]]) + [v["top5"] or v["zeit"]]]
             if not marks:
                 write(0, self.height() / 2, self.width(), "Für diese Auswahl gibt es keine Zeiten.", 14, align=Qt.AlignHCenter)
                 return
+            if self.own:
+                marks.append(self.own["zeit"])
             low, high = min(marks), max(marks)
             pad = max(.05, (high - low) * .04)
             low, high = low - pad, high + pad
@@ -236,13 +305,13 @@ class LevelChart(QFrame):
             bottom = self.TOP + len(values) * self.ROW
 
             if self.hover is not None:
-                bar(5, self.TOP + (self.hover + .5) * self.ROW, self.width() - 10, self.ROW - 4, "#1d2731", 6)
+                bar(6, self.TOP + (self.hover + .5) * self.ROW, self.width() - 12, self.ROW - 4, HOVER, 8)
             step = next((s for s in (.1, .2, .5, 1, 2, 5, 10, 20, 30, 60) if (high - low) / s * 50 <= width), 120)
             for n in range(math.ceil(low / step), math.floor(high / step) + 1):
                 x = round(at(n * step)) + .5
-                p.setPen(QPen(QColor(HAIR), 1))
-                p.drawLine(QPointF(x, self.TOP + 4), QPointF(x, bottom + 4))
-                write(x - 40, bottom + 15, 80, clock(n * step)[:-2 if step < 1 else -4], align=Qt.AlignHCenter)
+                p.setPen(QPen(QColor(LINE), 1))
+                p.drawLine(QPointF(x, self.TOP + 2), QPointF(x, bottom + 4))
+                write(x - 40, bottom + 16, 80, clock(n * step)[:-2 if step < 1 else -4], align=Qt.AlignHCenter)
 
             best = reference(self.picked)
             for i, (v, chosen) in enumerate(zip(values, self.picked)):
@@ -258,12 +327,22 @@ class LevelChart(QFrame):
                     top_mark(at(v["top5"]), y)
                 x, room = self.width() - self.RIGHT, self.RIGHT - 14
                 sure = chosen["n"] >= sz.MIN_ZEITEN
-                write(x, y - 9 if chosen["n"] else y, room, shown(chosen), 17, INK if sure else MUTED, True, Qt.AlignRight)
+                write(x, y - 9 if chosen["n"] else y, room, shown(chosen), 18, INK if sure else MUTED, True, Qt.AlignRight,
+                      True)
                 if best and chosen["n"] and chosen is not best:
                     write(x, y + 11, room, dec(chosen["zeit"] - best["zeit"], "+.3f").replace("-", "−") + " s",
                           align=Qt.AlignRight)
 
-            x, y = 16, self.height() - 17
+            if self.own:
+                x, line = at(self.own["zeit"]), f"Du  {clock(self.own['zeit'])}"
+                bar(x - 1, (self.TOP + bottom) / 2 + 2, 2, bottom - self.TOP + 4, YOU)
+                p.setFont(font(14))
+                width = p.fontMetrics().horizontalAdvance(line) + 20
+                left = min(max(8, x - width / 2), self.width() - width - 8)
+                bar(left, 21, width, 24, YOU, 12)
+                write(left, 21, width, line, 14, ON_YOU, True, Qt.AlignHCenter, True)
+
+            x, y = 16, self.height() - 19
             for draw, name in ((lambda: median_mark(x + 9, y), "typischer Fahrer"),
                                (lambda: bar(x, y, 18, 12, RAMP[2], 4), "mittlere Hälfte"),
                                (lambda: bar(x, y, 18, 2, RAMP[2]), "10 bis 90 %"),
@@ -299,7 +378,47 @@ class LevelChart(QFrame):
             lines.append(f"{clock(v['p10'])} bis {clock(v['p90'])} fahren 10 bis 90 %")
         if v["top5"]:
             lines.append(f"{clock(v['top5'])} fahren die Top 5, Median aus {splits(level['splits'])}")
+        if self.own and v["n"]:
+            gap = self.own["zeit"] - v["zeit"]
+            lines.append(f"Du bist {dec(abs(gap), '.3f')} s {'langsamer' if gap > 0 else 'schneller'} als typisch")
         return "\n".join(lines)
+
+
+class OwnTimes(QFrame):
+    """The driver's three times for one combination: the fastest lap, the usual qualifying and the usual race pace."""
+    TITLES = ("Beste Runde", "Quali im Schnitt", "Renn-Pace im Schnitt")
+
+    def __init__(self):
+        super().__init__(objectName="card")
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(18, 14, 18, 14)
+        row.setSpacing(18)
+        self.tiles = []
+        for title in self.TITLES:
+            box = QVBoxLayout()
+            box.setSpacing(1)
+            box.addWidget(text(title, "kicker"))
+            tile = [text("—", "figure"), text("", "muted"), text("", "muted")]
+            tile[0].setStyleSheet(f"font-size:27px; color:{YOU}")
+            for part in tile:
+                box.addWidget(part)
+                part.setWordWrap(part is not tile[0])
+            box.addStretch()
+            row.addLayout(box, 1)
+            self.tiles.append(tile)
+
+    def show_times(self, record, quali, pace, levels):
+        """record as own_times has it, quali and pace as SplitsTab.own_time() gives them, levels of the season shown."""
+        year, month, day_ = record["date"].split("-")
+        rows = [(clock(record["zeit"]), f"{WHERE[record['kind']]}, {day_}.{month}.{year[2:]}", "")]
+        for kind, own in (("quali", quali), ("pace", pace)):
+            rows.append((clock(own["zeit"]), own["source"], verdict(own["zeit"], [level[kind] for level in levels]))
+                        if own else ("—", "noch keine gewertete Quali" if kind == "quali" else
+                                     f"noch kein Rennen mit {own_times.MIN_LAPS} sauberen Runden", ""))
+        for tile, lines in zip(self.tiles, rows):
+            for part, line in zip(tile, lines):
+                part.setText(line)
 
 
 class SplitsTab(QWidget):
@@ -307,12 +426,14 @@ class SplitsTab(QWidget):
         super().__init__()
         self.folder = Path(folder)
         self.data, self.order = {}, []
+        self.garage, self.stale = None, False
+        self.mine, self.shapes = {}, {}  # per combination: the driver's times {season: times}, the track's full name
         self.current = self.season = None  # combination in the detail view, and its season if picked there
         self.process = self.seen = None
         self.loaded = False
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 12, 16, 14)
-        layout.setSpacing(12)
+        layout.setContentsMargins(24, 18, 24, 18)
+        layout.setSpacing(14)
 
         head = QHBoxLayout()
         head.addWidget(text("Splitzeiten", "title"))
@@ -320,13 +441,13 @@ class SplitsTab(QWidget):
         self.status.setObjectName("muted")
         head.addSpacing(16)
         head.addWidget(self.status, 1)
-        self.refresh = button("Aktualisieren", self.start)
-        self.refresh.setIcon(icon("refresh"))
+        self.refresh = picture(button("Aktualisieren", self.start), "refresh")
         head.addWidget(self.refresh)
         layout.addLayout(head)
 
         filters = QHBoxLayout()
         self.kind = QTabBar()
+        self.kind.setUsesScrollButtons(False)
         for key, title in sz.ARTEN:
             self.kind.setTabData(self.kind.addTab(title), key)
         self.kind.setTabToolTip(0, "Schnellste Runde in der Qualifikation")
@@ -343,12 +464,18 @@ class SplitsTab(QWidget):
         self.query.setPlaceholderText("Strecke oder Auto …")
         self.query.setClearButtonEnabled(True)
         self.query.addAction(icon("search"), QLineEdit.LeadingPosition)
+        self.driven = QCheckBox("Nur mit eigener Zeit")
+        self.driven.setToolTip("Nur Strecken zeigen, auf denen du selbst schon eine gewertete Runde hast")
+        for box in (self.who, self.group, self.period):
+            box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            box.setMinimumContentsLength(7)
+        filters.setSpacing(10)
         filters.addWidget(self.kind)
-        filters.addSpacing(12)
-        filters.addWidget(self.who)
-        filters.addWidget(self.group)
-        filters.addWidget(self.period)
-        filters.addWidget(self.query, 1)
+        filters.addSpacing(8)
+        for box, share in ((self.who, 8), (self.group, 10), (self.period, 12), (self.query, 10)):
+            filters.addWidget(box, share)
+        filters.addSpacing(6)
+        filters.addWidget(self.driven)
         layout.addLayout(filters)
 
         split = QSplitter()
@@ -357,26 +484,29 @@ class SplitsTab(QWidget):
         left = QWidget()
         left.setMaximumWidth(1000)
         side = QVBoxLayout(left)
-        side.setContentsMargins(0, 0, 4, 0)
+        side.setContentsMargins(0, 0, 0, 0)
+        side.setSpacing(8)
         self.overview = Overview()
-        self.list = QTableView()
+        self.list = Table()
         self.list.setModel(self.overview)
         self.list.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.list.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.list.setAlternatingRowColors(True)
         self.list.setShowGrid(False)
         self.list.verticalHeader().hide()
-        self.list.verticalHeader().setDefaultSectionSize(44)
+        self.list.verticalHeader().setDefaultSectionSize(46)
         lines = TwoLines(self.list)
         header = Header(Qt.Horizontal, self.list)
         header.setSectionsClickable(True)
         self.list.setHorizontalHeader(header)
-        header.setMinimumSectionSize(56)
+        header.setStyleSheet("QHeaderView::section {padding:7px 2px}")
+        header.setMinimumSectionSize(50)
         header.setSectionResizeMode(QHeaderView.Fixed)
         for column in range(2):
-            header.setSectionResizeMode(column, QHeaderView.Stretch)
             self.list.setItemDelegateForColumn(column, lines)
-        for column, width in enumerate([72] * len(NAMES) + [56], 2):
+        time = Time(self.list)
+        for column in range(OWN, len(Overview.HEAD)):
+            self.list.setItemDelegateForColumn(column, time)
+        for column, width in enumerate([70] + [68] * len(NAMES) + [52], OWN):
             self.list.setColumnWidth(column, width)
         header.setSortIndicator(0, Qt.AscendingOrder)
         self.list.setSortingEnabled(True)
@@ -396,31 +526,44 @@ class SplitsTab(QWidget):
         scroll.setStyleSheet("#detail, #detail > QWidget > QWidget {background:transparent}")
         right = QWidget()
         work = QVBoxLayout(right)
-        work.setContentsMargins(4, 0, 6, 0)
-        work.setSpacing(10)
+        work.setContentsMargins(0, 0, 8, 0)
+        work.setSpacing(12)
+        names = QVBoxLayout()
+        names.setSpacing(2)
         self.title = label()
-        self.title.setStyleSheet("font-size:18px;font-weight:600")
-        work.addWidget(self.title)
+        self.title.setObjectName("heading")
+        names.addWidget(self.title)
         self.about = label()
         self.about.setObjectName("muted")
-        work.addWidget(self.about)
+        names.addWidget(self.about)
+        top = QHBoxLayout()
+        top.addLayout(names, 1)
+        self.shape = TrackOutline(YOU, 2.5)
+        self.shape.setFixedSize(84, 46)
+        top.addWidget(self.shape)
+        work.addLayout(top)
+        self.own = OwnTimes()
+        work.addWidget(self.own)
         self.chart = LevelChart()
         work.addWidget(self.chart)
         self.numbers = table(["Stufe", "Quali", "Beste\nRunde", "Renn-\nPace", "Top 5\nQuali", "Top 5\nRunde",
                               "Top 5\nPace", "Fahrer", "Splits"])
         work.addWidget(self.numbers)
-        self.seasons = table(["Saison", *(name.replace("geschritten", "ge-\nschritten") for name in NAMES), "Rennen", "Luft\n°C"])
+        self.seasons = table(["Saison", "Du", *(name.replace("geschritten", "ge-\nschritten") for name in NAMES), "Rennen",
+                              "Luft\n°C"])
         self.seasons.setToolTip("Klick zeigt diese Saison oben an")
         work.addWidget(self.seasons)
         for view in (self.numbers, self.seasons):
-            view.verticalHeader().setDefaultSectionSize(30)
+            view.verticalHeader().setDefaultSectionSize(32)
             view.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
             view.horizontalScrollBar().rangeChanged.connect(lambda *_, v=view: fit(v))
             header = view.horizontalHeader()
             header.setStretchLastSection(False)
-            header.setMinimumSectionSize(61)
+            header.setDefaultAlignment(Qt.AlignCenter)
+            header.setMinimumSectionSize(56)
             header.setSectionResizeMode(QHeaderView.Stretch)
             header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+            view.horizontalHeaderItem(0).setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.numbers.setSelectionMode(QAbstractItemView.NoSelection)
         self.numbers.horizontalHeaderItem(7).setToolTip("Alle Fahrer der Stufe, auch ohne gewertete Runde")
         self.numbers.horizontalHeaderItem(8).setToolTip(f"Rennen, deren Fahrer im Schnitt in dieser Stufe liegen, ab {sz.MIN_SPLIT} Fahrern")
@@ -430,7 +573,7 @@ class SplitsTab(QWidget):
         work.addStretch()
         scroll.setWidget(right)
         split.addWidget(scroll)
-        split.setSizes([850, 600])
+        split.setSizes([706, 620])
         split.setStretchFactor(0, 1)
         split.setStretchFactor(1, 1)
 
@@ -439,6 +582,7 @@ class SplitsTab(QWidget):
         self.group.currentIndexChanged.connect(self.fill)
         self.period.currentIndexChanged.connect(self.choose_period)
         self.query.textChanged.connect(self.fill)
+        self.driven.toggled.connect(self.fill)
         self.overview.modelReset.connect(self.mark)
         self.list.selectionModel().currentRowChanged.connect(self.select)
         self.overview.resorted.connect(self.list.scrollToTop)
@@ -451,6 +595,8 @@ class SplitsTab(QWidget):
         super().showEvent(event)
         if not self.loaded:
             self.reload()
+        elif self.stale:
+            self.update_own()
         self.watch.start()
         self.look()
 
@@ -510,12 +656,59 @@ class SplitsTab(QWidget):
             self.process.waitForFinished(3000)
             self.process = None
 
+    # ---------------------------------------------------- the driver's times
+    def bind_catalogue(self, garage):
+        """The recordings the driver's own times come from."""
+        self.garage = garage
+        garage.index_ready.connect(self.update_own)
+
+    def update_own(self):
+        self.stale = not self.isVisible()
+        if self.loaded and not self.stale:  # else showEvent makes up for it
+            self.read_own()
+            self.fill()
+
+    def read_own(self):
+        """The driver's times per combination and season. Results and recordings go by the sim's numbers."""
+        self.mine, self.shapes, self.stale = {}, {}, False
+        if self.garage is None:
+            return
+        tracks, cars, starts = sz.nummern(self.folder)
+        starts = sorted(((date.fromisoformat(first), season) for season, first in starts.items()), reverse=True)
+        driven, known = own_times.sessions(self.garage.db), own_times.tracks(self.garage.db)
+        for own in driven.values():
+            for session in own:
+                past = [(date.fromisoformat(session["date"]) - first, season) for first, season in starts]
+                # A season has 13 weeks. Later drives belong to one no results are here of yet.
+                session["season"] = next((season for days, season in past if 0 <= days.days < 7 * 13), None)
+        classes = {}
+        for (group, *_), saisons in self.data.items():
+            classes.setdefault(group, set()).update(cars.get(name) for d in saisons.values() for name in d["autos"])
+        for kombi in self.data:
+            if tracks.get(kombi[1:]) in known:
+                self.shapes[kombi] = self.garage.names.full(known[tracks[kombi[1:]]])
+            own = [session for car in classes[kombi[0]] for session in driven.get((car, tracks.get(kombi[1:])), ())]
+            if own:
+                self.mine[kombi] = {season: own_times.times([s for s in own if season in (sz.ALLE, s["season"])])
+                                    for season in {sz.ALLE} | {s["season"] for s in own} - {None}}
+
+    def own_time(self, kombi, season, kind):
+        """The driver's time of the season shown, else of all seasons: here tells which. None without one."""
+        own = self.mine.get(kombi, {})
+        for wanted in (season, sz.ALLE):
+            value = own[wanted][kind] if wanted in own else dict(zeit=None)
+            if value["zeit"]:
+                here, n = wanted == season, value["n"]
+                return dict(value, here=here, source=f"{n} {SESSIONS[kind][n != 1]}, " + (
+                    "alle Saisons" if wanted == sz.ALLE else season))
+
     # ------------------------------------------------------------ overview
     def reload(self):
         top = self.list.rowAt(0)
         top = self.overview.rows[top]["kombi"] if top >= 0 else None
         self.data, total = sz.ergebnisse(self.folder)
         self.loaded = True
+        self.read_own()
         parts = [f"{count(total['trocken'])} trockene Rennen", f"{count(total['nass'])} nasse weggelassen"]
         if total["fehler"]:
             parts.append(f"{len(total['fehler'])} Dateien nicht lesbar")
@@ -524,7 +717,7 @@ class SplitsTab(QWidget):
         groups = sorted({kombi[0] for kombi in self.data}, key=str.casefold)
         periods = sorted({s for saisons in self.data.values() for s in saisons} - {sz.ALLE}, reverse=True)
         for box, items in ((self.group, [("Alle Klassen", None), *((g, g) for g in groups)]),
-                           (self.period, [("Neueste Saison je Strecke", None), ("Alle Saisons zusammen", sz.ALLE),
+                           (self.period, [("Neueste Saison", None), ("Alle Saisons zusammen", sz.ALLE),
                                           *((f"Saison {s}", s) for s in periods)])):
             if items == [(box.itemText(i), box.itemData(i)) for i in range(box.count())]:
                 continue
@@ -564,13 +757,18 @@ class SplitsTab(QWidget):
             cars = {car for d in saisons.values() for car in d["autos"]}
             if group not in (None, kombi[0]) or not all(w in " ".join([*kombi, *cars]).casefold() for w in words):
                 continue
+            if self.driven.isChecked() and kombi not in self.mine:
+                continue
             season = self.listed(saisons)
             if season is None:
                 small += period in (None, sz.ALLE, *saisons)
                 continue
             d = saisons[season]
             values = [pick(level, *choice) for level in d["stufen"]]
-            rows.append(dict(kombi=kombi, season=season, values=values, races=d["rennen"], cars=list(d["autos"])))
+            own = self.own_time(kombi, season, choice[0])
+            level = standing(own["zeit"], values)[0] if own else None
+            rows.append(dict(kombi=kombi, season=season, values=values, races=d["rennen"], cars=list(d["autos"]),
+                             own=own, level=level))
             if values[-1]["n"] >= sz.MIN_ZEITEN:
                 for share, v in zip(shares, values):
                     if v["n"] >= sz.MIN_ZEITEN:
@@ -579,7 +777,11 @@ class SplitsTab(QWidget):
         self.gaps.setText("Typischer Rückstand auf Alien:   " + "   ·   ".join(
             f"{name} {dec(median(share), '+.1f')} %" for name, share in zip(NAMES[:-1], shares) if share) if shares[-1] else "")
         self.gaps.setToolTip(f"Median über {len(shares[-1])} Kombinationen, bei denen die Stufe und Alien genug Fahrer haben")
-        self.found.setText(f"{len(rows)} Kombinationen" + (f"   ·   {small} weitere mit unter {sz.MIN_FAHRER} Fahrern" if small else ""))
+        self.found.setText("   ·   ".join([
+            f"{len(rows)} Kombinationen", *([f"{small} weitere mit unter {sz.MIN_FAHRER} Fahrern"] if small else []),
+            *(["Orange hinterlegt: das Niveau, das du dort fährst"] if any(row["level"] is not None for row in rows) else []),
+            *(["Deine Zeit in Grau: aus einer anderen Saison"] if any(row["own"] and not row["own"]["here"] for row in rows)
+              else [])]))
         self.show_detail()
 
     def mark(self):
@@ -603,7 +805,7 @@ class SplitsTab(QWidget):
 
     def show_detail(self):
         kombi = self.current
-        for part in (self.about, self.chart, self.numbers, self.seasons, self.method):
+        for part in (self.about, self.own, self.chart, self.numbers, self.seasons, self.method):
             part.setVisible(kombi is not None)
         if kombi is None:
             self.title.setText("Keine Kombination gefunden" if self.data else "")
@@ -611,7 +813,12 @@ class SplitsTab(QWidget):
         saisons, choice = self.data[kombi], self.choice()
         season = self.season if self.season in saisons else self.overview.rows[self.overview.find(kombi)]["season"]
         d = saisons[season]
-        self.title.setText("   /   ".join(part for part in kombi if part))
+        self.title.setText("   /   ".join(part for part in (kombi[0], short(kombi[1]), kombi[2]) if part))
+        self.shape.show_track(self.shapes.get(kombi))
+        self.own.setVisible(kombi in self.mine)
+        if kombi in self.mine:
+            self.own.show_times(self.mine[kombi][sz.ALLE]["rekord"], self.own_time(kombi, season, "quali"),
+                                self.own_time(kombi, season, "pace"), d["stufen"])
         dates = day(d["von"]) if d["von"] == d["bis"] else f"{day(d['von'])} bis {day(d['bis'])}"
         self.about.setText("   ·   ".join([
             "Alle Saisons" if season == sz.ALLE else f"Saison {season}", f"{count(d['rennen'])} Rennen, {dates}",
@@ -619,14 +826,20 @@ class SplitsTab(QWidget):
         self.about.setToolTip("\n".join([
             *(f"{n} × {name}" for name, n in d["serien"].items()),
             *([f"{d['nass']} weitere wegen nasser Strecke weggelassen"] if d["nass"] else [])]))
-        self.chart.show_levels(d["stufen"], choice[0], [pick(level, *choice) for level in d["stufen"]])
+        self.chart.show_levels(d["stufen"], choice[0], [pick(level, *choice) for level in d["stufen"]],
+                               self.own_time(kombi, season, choice[0]))
 
-        put(self.numbers, [
-            [name, *(shown(level[key]) for key, _ in sz.ARTEN), *(clock(level[key]["top5"]) for key, _ in sz.ARTEN),
-             count(level["fahrer"]), count(level["splits"])] for name, level in zip(NAMES, d["stufen"])])
+        rows = [[name, *(shown(level[key]) for key, _ in sz.ARTEN), *(clock(level[key]["top5"]) for key, _ in sz.ARTEN),
+                 count(level["fahrer"]), count(level["splits"])] for name, level in zip(NAMES, d["stufen"])]
+        if kombi in self.mine:
+            own = [self.own_time(kombi, season, key) for key, _ in sz.ARTEN]
+            rows.append(["Du", *(clock(t and t["zeit"]) for t in own), *["—"] * 5])
+        put(self.numbers, rows, own_row=len(NAMES))
         self.order = sorted(saisons, key=lambda s: (s != sz.ALLE, s), reverse=True)
+        mine = self.mine.get(kombi, {})
         put(self.seasons, [
-            [season_name(s), *(shown(pick(level, *choice)) for level in saisons[s]["stufen"]), count(saisons[s]["rennen"]),
-             "—" if saisons[s]["luft"] is None else dec(saisons[s]["luft"], ".0f")] for s in self.order])
+            [season_name(s), clock(mine[s][choice[0]]["zeit"] if s in mine else None),
+             *(shown(pick(level, *choice)) for level in saisons[s]["stufen"]), count(saisons[s]["rennen"]),
+             "—" if saisons[s]["luft"] is None else dec(saisons[s]["luft"], ".0f")] for s in self.order], own_column=1)
         self.seasons.setVisible(len(saisons) > 1)
         self.seasons.selectRow(self.order.index(season))

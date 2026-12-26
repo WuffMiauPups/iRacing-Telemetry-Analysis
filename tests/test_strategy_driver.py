@@ -31,7 +31,7 @@ def test_status_change_suppresses_stale_prediction(monkeypatch):
     model = engine(monkeypatch)
     assert model.feed(row(30,.86))['plans']
     assert not model.feed(row(31,.87,flags=0))['plans']
-    assert not model.feed(row(32,.88,flags=63))['plans']
+    assert not model.feed(row(32,.88,flags=61))['plans']
     assert not model.feed(row(33,.98,pit=True))['plans']
     assert not model.feed(dict(row(60,.2),SessionState=5))['plans']
     assert not model.feed(dict(row(90,.3),SessionState=6))['plans']

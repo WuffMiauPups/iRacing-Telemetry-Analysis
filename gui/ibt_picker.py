@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLineEdit,
 from gui.session_view import SessionRow, timestamp
 from gui.style import text, icon
 from telemetry.ibt_analysis import catalogue, match
+from telemetry.names import MODES, Names
 
 
 def combo(*values):
@@ -16,7 +17,7 @@ def combo(*values):
 
 
 def badges(r):
-    parts = [r["rules"],r["mode"]]
+    parts = [MODES.get(r["mode"],r["mode"]),r["rules"]]
     if r["pole_qualifying"]:
         parts.append("Pole-Event")
     if r["grid"]:
@@ -35,6 +36,7 @@ class IbtPicker(QWidget):
         super().__init__()
         self.records = []
         self.shown = []
+        self.names = Names()
         self.query = QLineEdit()
         self.query.setPlaceholderText("Auto, Strecke, Datum, Setup …")
         self.query.setClearButtonEnabled(True)
@@ -57,7 +59,7 @@ class IbtPicker(QWidget):
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         pane = QVBoxLayout(self)
         pane.setContentsMargins(0,0,0,0)
-        pane.setSpacing(5)
+        pane.setSpacing(8)
         pane.addWidget(self.query)
         for group in ((self.setup,self.mode),(self.outcome,self.official,self.clean)):
             line = QHBoxLayout()
@@ -74,6 +76,7 @@ class IbtPicker(QWidget):
         self.list.currentRowChanged.connect(self.select)
 
     def reload(self, db):
+        self.names = Names(db)
         records = catalogue(db)
         if records != self.records:
             self.records = records
@@ -91,7 +94,7 @@ class IbtPicker(QWidget):
                 self.official.isChecked(),self.clean.isChecked(),self.query.text())
         self.shown = [r for r in self.records if match(r,*args)]
         count = len(self.shown)
-        info = f"{count} von {len(self.records)} IBTs"
+        info = f"{count} von {len(self.records)} Fahrten"
         if count and all(r["official"]=="1" and (r["mode"]=="Race" or r["pole_qualifying"]) and r["event"] not in (None,"","0")
                          for r in self.shown):
             info += f"   ·   {len(set(r['event'] for r in self.shown))} Rennen"
@@ -104,14 +107,16 @@ class IbtPicker(QWidget):
             item = QListWidgetItem()
             item.setSizeHint(QSize(0,58))
             result = badges(r)
-            track = r["track"].replace("_"," ").title().replace(" Gp"," GP")
+            track, layout = self.names.track(r["track"])
             right = " · ".join([v for v in (f"Q{r['grid']}" if r["grid"] else "",
                                            f"P{r['finish']}" if r["finish"] else "") if v])
             if r["pole_qualifying"]:
                 right = "Pole-Quali"
-            name = r["display_car"] or r["car"]
-            item.setData(Qt.UserRole,(track,right or r["mode"],f"{r['rules']} · {name}",timestamp(r["date"])))
-            item.setToolTip(f"{name} · {r['display_track'] or track}\n{result} · {r['clean']}/{r['total']} Runden\n{r['date']} · {r['setup']}")
+            name = self.names.car(r["car"])
+            mode = MODES.get(r["mode"],r["mode"])
+            item.setData(Qt.UserRole,(track,right or mode,name if not right else f"{mode} · {name}",timestamp(r["date"])))
+            item.setToolTip("\n".join(filter(None,(f"{r['display_track'] or track} · {layout}".strip(" ·"),f"{name} · {result}",
+                f"{r['clean']} von {r['total']} Runden gewertet",r["setup"]))))
             self.list.addItem(item)
             if prev and r["path"]==prev["path"]:
                 selected = i

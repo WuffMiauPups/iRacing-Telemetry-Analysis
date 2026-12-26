@@ -5,7 +5,7 @@ from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox,
                                QPushButton, QTabWidget, QVBoxLayout, QWidget)
 from gui.session_view import timestamp
-from gui.style import icon
+from gui.style import clock, dec, picture
 from telemetry.calibration import attach, candidates, changes, export_sessions, settings
 
 
@@ -17,6 +17,8 @@ class CalibrationTab(QTabWidget):
         self.description = label()
         self.matches = table(["Referenz", "R", "Zeit", "Tank l", "Asphalt °C", "Luft °C",
                               "Wind m/s", "Nässe", "Setup Δ"])
+        for column in range(1, 9):
+            self.matches.horizontalHeaderItem(column).setTextAlignment(Qt.AlignCenter)
         self.matches.cellDoubleClicked.connect(self.pin)
         self.page("Passende Runden", self.description, self.matches,
                   label("Doppelklick übernimmt die Referenz als A. Gleiche Versionen, Nässe, Regenfreigabe, Reifenmischung und BoP. Maximal 5 l, 4 °C Luft und Asphalt, 20 Prozentpunkte Feuchte, 2 Prozentpunkte Niederschlag und 2,5 m/s Windvektor. Verkehr, Reifenalter und Gummiauftrag bleiben offen."),
@@ -40,15 +42,21 @@ class CalibrationTab(QTabWidget):
         for text, action in items:
             button = QPushButton(text)
             if action==self.export:
-                button.setIcon(icon("export"))
+                picture(button,"export")
             button.clicked.connect(action)
             layout.addWidget(button)
+        layout.addStretch()
+        layout.setContentsMargins(0, 0, 0, 0)
         return bar
 
     def page(self, title, *items):
         panel = QWidget()
         layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 10, 0, 0)
+        layout.setSpacing(10)
         for item in items:
+            if isinstance(item, QLabel):
+                item.setObjectName("muted")
             layout.addWidget(item)
         self.addTab(panel, title)
 
@@ -60,8 +68,9 @@ class CalibrationTab(QTabWidget):
         self.description.setText(
             "Automatische Suche für die oben gewählte Runde · je Datei der ähnlichste Treffer. Δ zählt geänderte Setup-Felder."
             if self.hits else "Keine passende externe Runde. Nur vollständige IBT-Runden mit bekannten Bedingungen und Setup werden verglichen. CSV läuft separat.")
-        self.fill(self.matches,[(timestamp(date),l["lap"],f"{l['time']:.3f}",l["FuelLevel"],l["TrackTempCrew"],
-                                 l["AirTemp"],round(l["WindVel"],2),l["TrackWetness"],len(diff))
+        self.fill(self.matches,[(timestamp(date),l["lap"],clock(l["time"]),dec(l["FuelLevel"],".1f"),
+                                 dec(l["TrackTempCrew"],".1f"),dec(l["AirTemp"],".1f"),dec(l["WindVel"],".2f"),
+                                 dec(l["TrackWetness"],".0f"),len(diff))
                                 for _,_,date,l,diff in self.hits])
         for i in range(self.matches.rowCount()):
             for j in range(1,self.matches.columnCount()):
