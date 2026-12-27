@@ -14,6 +14,7 @@ from engineer.replay.fuel import replay
 from engineer.strategy import live as live_module
 from engineer.strategy.advice import FIELDS, NO_LAP, NO_RACE, NO_WHOLE_LAP, NOT_FALLING, Advisor
 from engineer.strategy.fuel import STOP_COST, TYRE_TIME, plan
+from engineer.strategy.pitlane import find
 from engineer.strategy.live import FINISHED, LIMIT, NO_DATA, REFUELLED, STALE, WAITING
 from gui.worker import TelemetryWorker
 from telemetry.channel_archive import ChannelArchive
@@ -370,6 +371,25 @@ def test_the_worker_looks_up_the_cost_of_a_stop():
         worker._fuel_plan()
     tyres = TYRE_TIME['Ferrari 296 GT3']  # known by car, on any track
     assert calls == [(STOP_COST['Ferrari 296 GT3', 'monza full'], tyres), (None, None), (None, tyres), (None, tyres), (None, None)]
+
+
+def test_a_stop_costs_what_the_pit_lane_says_where_it_was_not_measured_with_this_car():
+    calls = []
+    worker = TelemetryWorker()
+    worker.advisor = SimpleNamespace(advice=lambda *args: calls.append(args[-2:]))
+    for car, track in (('Ferrari 296 GT3', 'monza full'), ('Ferrari 296 GT3', 'suzuka grandprix'), ('BMW M4 GT3 EVO', 'monza full')):
+        worker.conn = SimpleNamespace(driver_info={'DriverCarIdx': 7, 'Drivers': [{'CarIdx': 7, 'CarScreenName': car}]},
+                                      weekend_info={'TrackName': track})
+        worker._lane = find(worker.conn.weekend_info)
+        worker._fuel_plan()
+    worker._lane = False  # an oval
+    worker.conn.weekend_info['TrackName'] = 'langley'
+    worker._fuel_plan()
+    assert calls == [(STOP_COST['Ferrari 296 GT3', 'monza full'], TYRE_TIME['Ferrari 296 GT3']),
+                     (pytest.approx((19.4 + 1.42, 2.595)), TYRE_TIME['Ferrari 296 GT3']), (pytest.approx((20.3 + 1.42, 2.595)), None),
+                     (None, None)]
+    # Both agree where there are both.
+    assert STOP_COST['Ferrari 296 GT3', 'monza full'] == pytest.approx((20.3 + 1.42, 2.595), abs=.3)
 
 
 # A tick with nothing in it, the reader lets none through; and one that says nothing but that

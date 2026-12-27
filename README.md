@@ -50,7 +50,12 @@ in sight. A record shows afterwards what he said and what became of it. He
 speaks with a voice of Windows, or with
 [one you recorded yourself](docs/how-it-works.md#command-line).
 
-So far it knows one combination: Monza with the Ferrari 296 GT3.
+This works on every road course. What a stop costs was measured on 18 tracks,
+from recorded stops and the results of 409 official races. Everywhere else the
+app starts with the time it takes to drive through the pits at the speed limit,
+writes "ca." in front of it, and corrects it with every stop it sees in the race.
+Where pit road begins and ends it learns from the first car that drives through.
+New tyres are part of the forecast for the Ferrari 296 GT3 only.
 
 ## After the race
 

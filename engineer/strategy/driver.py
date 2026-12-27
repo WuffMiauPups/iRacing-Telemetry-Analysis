@@ -1,4 +1,4 @@
-"""Read-only Ferrari / Monza strategy frames, shared between replay and live."""
+"""Read-only strategy frames for races on any road course, shared between replay and live."""
 from collections import deque
 import json
 import math
@@ -12,8 +12,9 @@ import numpy as np
 from engineer.strategy.advice import ALL_TYRES
 from engineer.strategy.calls import Engineer
 from engineer.strategy.field import Field
-from engineer.strategy.fuel import TYRE_TIME
+from engineer.strategy.fuel import TYRE_TIME, standing
 from engineer.strategy.monza_window import Entries, project
+from engineer.strategy.pitlane import BEFORE, FAR, NEAR, find, lap_of
 from engineer.strategy.pitloss import YELLOW
 from engineer.strategy.rejoin import next_at, passing, through
 from engineer.strategy.relative import Relative
@@ -34,10 +35,16 @@ BLACK = 0x10000            # irsdk_Flags: a penalty to serve; no channel tells w
 DISQUALIFY = 0x20000       # irsdk_Flags; furled (0x80000) is a warning and changes nothing
 WHITE = 0x2                # irsdk_Flags: the last lap is under way or begins at the next line
 SPREAD = .05               # margin on a forecast to the line; a few valid stops of the recorded races still drop out, more with less
+SLOW = 1.5                 # times the best lap over which one tells nothing about the usual consumption
 
 
-def reference():
-    return json.loads((ROOT/'LS04_Monza.json').read_text(encoding='utf-8-sig'))
+def reference(lane,car):
+    """What a stop of this car costs on this track, in the terms of engineer.replay.pit_reference: without any fuel."""
+    still,rate,wrong = standing(car)
+    near,far,doubt = lane.cost()
+    points = {name:dict(share=(lane.leave+metres/lane.length)%1,loss=loss+still) for name,metres,loss in (('B',NEAR,near),('C',FAR,far))}
+    return dict(track=lane.track,car=car,enter=lane.enter,entry=(lane.enter-BEFORE/lane.length)%1,points=points,
+                standing=still,litres=0.,rate=rate,tyres=[],doubt=(doubt,wrong))
 
 
 def empty(reason):
@@ -49,10 +56,13 @@ def num(value):
 
 
 class Driver:
-    def __init__(self, track, car, numbers, hz=60, tank=None):
-        self.ref = reference()
-        if (track,car) != (self.ref['track'],self.ref['car']) or hz!=60:
-            raise ValueError('unsupported vehicle, circuit or sample rate')
+    def __init__(self, track, car, numbers, hz=60, tank=None, lane=None):
+        """Without its `lane` a track is only known if it was measured."""
+        self.lane = lane or find(dict(TrackName=track))
+        if self.lane is None or hz!=60:
+            raise ValueError('unsupported circuit or sample rate')
+        self.car = car
+        self.ref = reference(self.lane,car)
         self.numbers = dict(numbers)
         self.hz = hz
         self.tank = tank  # litres it holds, None if that is not known
@@ -60,10 +70,11 @@ class Driver:
 
     def reset(self):
         self.field = Field(self.hz)
-        self.entries = Entries()
+        self.entries = Entries(self.lane)
         self.relative = Relative(self.hz)
         self.engineer = Engineer(self.ref,self.name)
         self.uses = deque(maxlen=3)
+        self.best = math.inf  # seconds of the fastest lap so far
         self.since = None  # place and litres at the start or after the last fuel went in
         self.line = self.last = self.issued = self.plan_key = None
         self.plans = []
@@ -96,7 +107,9 @@ class Driver:
             if .95<prev<=1 and -.001<=x<.05:
                 if self.line and not self.bad and not yellow and not row['OnPitRoad'] and fuel is not None:
                     start,initial = self.line
-                    if 75 <= (tick-start)/self.hz <= 165 and 0<initial-fuel<10:
+                    seconds = (tick-start)/self.hz
+                    self.best = min(self.best,seconds)
+                    if seconds<=SLOW*self.best and initial>fuel:
                         self.uses.append(initial-fuel)
                 self.line = (tick,fuel) if fuel is not None else None
                 self.bad = False
@@ -154,7 +167,8 @@ class Driver:
         if added is None or not (added>0 or self.tyres) or ref['tyres'] or ref['rate']<=0:
             return []
         # The crew changes the tyres after filling up, not at the same time.
-        deltas = [(self.fits(added,n)-ref['litres'])/ref['rate'] + (self.tyres or 0.) for n in range(3)]
+        lean = self.engineer.lean(self)
+        deltas = [(self.fits(added,n)-ref['litres'])/ref['rate'] + (self.tyres or 0.) + lean for n in range(3)]
         if min(deltas) + ref['standing'] < 0:
             return []
         # Every run has all three stops with the same service: take each from the run with its own.
@@ -165,7 +179,8 @@ class Driver:
         for delay,(b,c) in enumerate(zip(options['B'],options['C'])):
             if b[1] is None or c[1] is None:
                 break
-            if self.ends(int(b[1]['place'])):
+            lap = lap_of(ref['enter'],b[1]['place']-(ref['points']['B']['share']-ref['enter'])%1)
+            if self.ends(lap):
                 self.over = not plans
                 break
             before,after = risks['B'][delay],risks['C'][delay]
@@ -181,7 +196,7 @@ class Driver:
             absent = sum(i!=t.own and not math.isfinite(t.seen[i]) and t.classes[i]==t.classes[t.own]
                          for i in self.field.blind.ranked)
             best,worst = b[1]['class']['rank']
-            plans.append(dict(lap=int(b[1]['place']),rank=[best,worst+int(absent)],
+            plans.append(dict(lap=lap,rank=[best,worst+int(absent)],
                               front=gap(b[1]['road'][0]),back=gap(b[1]['road'][1]),
                               loss=num(b[1]['loss']),eta=num(b[1]['seconds']),
                               unknown=len(set(before['unresolved'])|set(after['unresolved'])),
@@ -204,7 +219,10 @@ class Driver:
         previous = self.last
         lost = self.last is not None and tick-self.last[0]!=1
         self.field.feed(row)
-        self.entries.feed(row)
+        if self.lane.feed(row):  # a car has shown where pit road begins or ends
+            self.ref = reference(self.lane,self.car)
+            self.engineer.base(self.ref)
+        self.entries.feed(row,self.field.traffic.progress)
         self.relative.feed(row)
         use = self.use = self.fuel(row,tick)
         place,level = float(self.field.traffic.progress[own]),self.last[2]
@@ -219,7 +237,7 @@ class Driver:
         limit = int(row.get(LAPS,NO_LIMIT))
         self.limit = limit if 0<=limit<NO_LIMIT else None
         wheels = service & ALL_TYRES
-        self.tyres = TYRE_TIME.get(self.ref['car']) if wheels==ALL_TYRES else None
+        self.tyres = TYRE_TIME.get(self.car) if wheels==ALL_TYRES else None
         remaining = float(row['SessionTimeRemain'])
         if remaining>0 or self.clock is not None:
             self.clock = remaining
@@ -235,7 +253,9 @@ class Driver:
                  'pit' if pit else 'waiting' if not row['IsOnTrack'] or not -.001<=x<=1 else
                  reason if reason else
                  'no_service' if not (added or self.tyres) else 'tyres' if wheels and not self.tyres else 'running')
-        window = (state,added,service,int(row['Lap']),x>=self.ref['entry'])
+        entry = self.ref['entry']
+        late = (x-entry)%1 < (self.ref['enter']-entry)%1  # so close to pit road that a plan is one for the next lap
+        window = (state,added,service,int(row['Lap']),math.floor(place-entry) if math.isfinite(place) else None)
         changed = window!=self.plan_key
         if changed and state=='pit' and (not self.plan_key or self.plan_key[0]!='pit'):
             self.stop = self.approach if self.approach and tick-self.approach['tick'] < 30*self.hz else None
@@ -247,7 +267,7 @@ class Driver:
         if reason:
             self.approach = self.stop = None
             self.void = reason
-        elif not pit and x<self.ref['entry']:
+        elif not pit and not late:
             self.void = None
         if pit and (flags & REPAIR or row['PitRepairLeft']>0 or row['PitOptRepairLeft']>0):
             self.repair = True
@@ -259,10 +279,9 @@ class Driver:
         if self.stop and self.exit_tick and tick-self.exit_tick > 25*self.hz:
             self.stop = None
         mark = None
-        if (self.stop and self.exit_tick and previous and not lost and 0<=previous[1]<x
-                and x-previous[1]<.01):
+        if self.stop and self.exit_tick and previous and not lost and 0<(x-previous[1])%1<.01:
             mark = next((name for name,pt in self.ref['points'].items()
-                         if previous[1]<pt['share']<=x and name not in self.measured),None)
+                         if (x-pt['share'])%1<(x-previous[1])%1 and name not in self.measured),None)
         if lost or changed:
             self.issued = None
             self.plans = []
@@ -291,14 +310,16 @@ class Driver:
             if use and fuel is not None:
                 left = round(fuel-use*max(0.,plan['lap']-int(row['Lap'])+1-x),2)
             plans.append(dict(plan,left=left))
-        if state=='running' and x < self.ref['entry'] and plans:
+        if state=='running' and not late and plans:
             self.approach = dict(tick=tick,plan=plans[0],yellow=bool(flags & YELLOW))
         if mark:
             self.measured[mark] = dict(front=neighbor('ahead'),back=neighbor('behind'))
         review = dict(plan=self.stop['plan'],actual=dict(self.measured),repair=self.repair,yellow=self.slow) if self.stop and not plans else None
         status = (penalty if state=='finish' and penalty else self.void if state=='pit' and not review and self.void else
                   'over' if state=='running' and self.over else state)
-        frame = dict(status=status,review=review,tick=tick,lap=int(row['Lap']),share=num(x),pos=int(row['CarIdxClassPosition'][own]),
+        where = dict(title=self.lane.title,key=self.lane.key,about=any(self.ref['doubt']),
+                     marks={name:round(pt['share'],4) for name,pt in self.ref['points'].items()})
+        frame = dict(status=status,review=review,where=where,tick=tick,lap=int(row['Lap']),share=num(x),pos=int(row['CarIdxClassPosition'][own]),
                     own=self.name(own),remaining=num(row['SessionTimeRemain']),fuel=fuel,
                     added=added,tyres=self.tyres,use=num(use) if use else None,front=neighbor('ahead'),back=neighbor('behind'),
                     beside_front=beside('ahead'),beside_back=beside('behind'),yellow=bool(flags & YELLOW),
@@ -323,6 +344,7 @@ class LiveDriver:
         self.race = time.time()  # tells one race from the next
         self.calls = []          # what the race engineer has said so far, and what became of it
         self.log = None          # the file it is written to
+        self.error = None        # why there is no frame, if that ever happened
         self.done = threading.Event()
         self.thread = threading.Thread(target=self.run, name='DriverDisplay',daemon=True)
         self.thread.start()
@@ -353,9 +375,12 @@ class LiveDriver:
                     for call in frame.pop('calls',()):
                         self.note(dict(call,at=tick.time))
                     self.latest = tick.time,frame
-            except Exception:
+            except Exception as exc:
                 self.latest = tick.time,empty('missing')
                 self.engine.key = None
+                if self.error is None:
+                    self.error = f'{type(exc).__name__}: {exc}'
+                    print('[strategy] '+self.error)
 
     def note(self,call):
         self.calls.append(call)

@@ -9,13 +9,14 @@ A free return is only promised with all cars in sight. Without a stop to make he
 The forecast is made on every lap up to the stop, said or not, and compared with where the others really were.
 """
 from collections import defaultdict, deque
-from math import floor
+from math import floor, isfinite
 
-from engineer.strategy.rejoin import CLEAR, next_at, passing
-from engineer.strategy.stops import GATE, Stops, complete, finish, paces
+from engineer.strategy.pitlane import back_at, lap_of
+from engineer.strategy.rejoin import CLEAR, next_at, passing, through
+from engineer.strategy.stops import GATE, SLOWER, Stops, complete, finish, paces
 
 LOG = 'engineer_calls.jsonl'  # what he said in a race, in the folder of its recording
-SPOT = .73            # share of the lap at which he speaks about the stop: the straight before the last corner of Monza
+LEAD, REACT = 25., 5.  # seconds before pit road at which he speaks about the stop, and before it costs time at the latest
 FREE, LIKELY, TIGHT = .8, .65, .3  # chance from which on the return is free or likely to be, and up to which it is tight
 RESERVE = .5          # litres to be left at pit entry
 SURE = .5             # laps of fuel that have to be missing to the finish before a stop is taken for needed ...
@@ -34,22 +35,38 @@ class Engineer:
     """Fed by the driver display with every frame it makes, twice a second."""
 
     def __init__(self, ref, name):
-        """`ref` is the measured stop the forecast is based on, `name` gives the number on a car."""
-        self.ref, self.name = ref, name
-        self.points = list(ref['points'].values())
-        self.stops = Stops(ref['entry'], [p['share'] for p in self.points])
-        self.share = None      # where the own car was in the frame before
+        """`ref` is the stop the forecast is based on, `name` gives the number on a car."""
+        self.name = name
+        self.looked = None     # the last lap for which he has looked at a stop
         self.ahead = deque()   # (seconds, car the own one was held up by or None)
         self.lately = {}       # car: (when, seconds to it, above 0 ahead) of those close by
         self.paces = defaultdict(lambda: deque(maxlen=5))  # car: its seconds a lap on the last laps
         self.events = 0        # entries of the others looked at so far
         self.said = set()
         self.last = -PAUSE     # when he last spoke
-        self.pending = None    # the forecast that is waiting for what really happens
         self.pit = False       # whether the own car is on pit road
         self.stopped = 0       # the lap at whose end it came in last
         self.duels = {}        # car he spoke about: on which lap
         self.error = None      # what stopped him, if anything did
+        self.stops = None
+        self.base(ref)
+
+    def base(self, ref):
+        """Take this stop for the forecast. It changes once a car has shown where pit road is on a track nobody knew."""
+        self.ref, self.gate = ref, ref.get('enter', GATE)
+        self.points = list(ref['points'].values())
+        where = ref['entry'], [p['share'] for p in self.points], self.gate, ref.get('doubt', (0., 0.))
+        if self.stops is None:
+            self.stops = Stops(*where)
+        else:  # who was in sight when does not change
+            self.stops.base(*where)
+        self.pending = None    # the forecast that is waiting for what really happens
+
+    def togo(self, t, share):
+        """Seconds to this share of the lap, None as long as the times on the way are not known."""
+        here, place = float(t.progress[t.own]), next_at(t, t.own, share)
+        found = through(t.sectors[t.own], here, place)
+        return through(complete(t).sectors[t.own], here, place) if found is None else found
 
     def distance(self, d, t, early=0.):
         """The lap with which the race ends for every car. The first car may have a stop to come."""
@@ -64,15 +81,16 @@ class Engineer:
             return finish(t, d.clock, early + self.points[0]['loss'], d.limit, usual)
         return laps
 
-    def fuel(self, d, t, share, lap):
+    def fuel(self, d, t):
         """The last lap at whose end the car can come in, and the laps of fuel left over at the finish: if the
         race ends a little early, and as it looks."""
         use, level = d.used(), d.last[2]
         laps = [self.distance(d, t, early).get(t.own) for early in (LATE, 0.)]
         if not use or level is None or None in laps:
             return None, None, None
-        more = floor((level - RESERVE) / use - (GATE - share))
-        return lap + max(more, 0), *(level / use - (n - float(t.progress[t.own])) for n in laps)
+        place, here = next_at(t, t.own, self.gate), float(t.progress[t.own])
+        more = floor((level - RESERVE) / use - (place - here))
+        return lap_of(self.gate, place) + max(more, 0), *(level / use - (n - here) for n in laps)
 
     def held(self, t, rel):
         """The car that has held up the own one for the last laps, None if there is none."""
@@ -102,16 +120,34 @@ class Engineer:
         ways = [passing(t, t.own, place + (p['share'] - ref['entry']) % 1) for p in self.points]
         if t.own not in laps or None in ways:
             return None
-        loss = [p['loss'] + service for p in self.points]
-        # The others started with a full tank and take on what is missing to the finish.
-        missing = max(0., min(d.tank, use * laps[t.own] - d.tank))
+        expected = self.expected(d, laps)
+        lean, doubt = self.correction(expected[0])
+        loss = [p['loss'] + service + lean for p in self.points]
         found = self.stops.outlook(t, d.field.blind, d.entries.visits, d.entries.events,
                                    [(p['share'], way + cost) for p, way, cost in zip(self.points, ways, loss)], d.tank / use,
-                                   laps, [p['loss'] + (missing - ref['litres']) / ref['rate'] for p in self.points])
+                                   laps, expected, doubt)
         chance = found['chance']
-        return dict(found, lap=floor(place) + 1, loss=loss, stopped=False, said=(
+        return dict(found, lap=lap_of(self.gate, place + (self.gate - ref['entry']) % 1), loss=loss, stopped=False, said=(
             None if found['hidden'] else 'free' if chance >= FREE else 'likely' if chance >= LIKELY else
             'tight' if chance <= TIGHT else 'open'))
+
+    def expected(self, d, laps):
+        """What a stop costs the others up to each point. They started with a full tank and take on what is missing to
+        the finish."""
+        missing = max(0., min(d.tank, d.used() * laps[d.field.traffic.own] - d.tank))
+        return [p['loss'] + (missing - self.ref['litres']) / self.ref['rate'] + SLOWER for p in self.points]
+
+    def correction(self, expected):
+        """The seconds by which a stop costs more here than the reference has it, as far as the others have shown it, and
+        by how many that may be off. `expected` is what theirs cost up to the first point."""
+        return self.stops.lean(self.points[0]['loss'] - self.ref['standing'], expected)
+
+    def lean(self, d):
+        """The correction for the display."""
+        if not any(self.stops.doubt) or not self.stops.costs or not d.tank or not d.used():
+            return 0.
+        laps = self.distance(d, d.field.traffic)
+        return self.correction(self.expected(d, laps)[0])[0] if d.field.traffic.own in laps else 0.
 
     def gap(self, found):
         """What he says about the return."""
@@ -134,9 +170,9 @@ class Engineer:
         """What became of the last forecast, once everybody near has passed the points. None before that."""
         t, p, seen = d.field.traffic, self.pending, self.stops.passages.times
         shares = [point['share'] for point in self.points]
-        if p is None or not t.progress[t.own] >= p['lap'] + shares[-1]:
+        if p is None or not t.progress[t.own] >= back_at(self.gate, p['lap'], shares[-1]):
             return None
-        mine = [seen[t.own, share].get(p['lap']) for share in shares]
+        mine = [self.stops.passages.after(t.own, self.gate, p['lap'], share) for share in shares]
         if None in mine:
             self.pending = None
             return None
@@ -159,7 +195,7 @@ class Engineer:
         t, laps, out = d.field.traffic, self.paces.get(d.field.traffic.own), []
         for car, lap in list(self.duels.items()) if laps else ():
             his = (d.entries.visits.get(car) or [(0,)])[-1][0]
-            back = max(self.stopped, his) + self.points[-1]['share']
+            back = back_at(self.gate, max(self.stopped, his), self.points[-1]['share'])
             if self.stopped >= lap and his >= lap - 1 and min(t.progress[t.own], t.progress[car]) > back:
                 del self.duels[car]
                 gap = float(t.progress[t.own] - t.progress[car])
@@ -169,19 +205,19 @@ class Engineer:
 
     def feed(self, d, row, frame, rel):
         """The calls of this frame, and what became of earlier forecasts."""
-        t, share, lap, out = d.field.traffic, frame['share'], frame['lap'], []
-        before, self.share = self.share, share
+        t, out = d.field.traffic, []
         self.stops.feed(t, d.entries.visits)
+        here = float(t.progress[t.own])
         pit, self.pit = self.pit, bool(row['OnPitRoad'])
         if self.pit and not pit:
-            self.stopped = floor(float(t.progress[t.own]) + .5)
+            self.stopped = lap_of(self.gate, here) if isfinite(here) else 0  # it can also begin the race there
             if self.pending:
                 self.pending['stopped'] = True
         done = self.compare(d)
         out += self.settle(d) + ([done] if done else [])
         entered = [e['car'] for e in d.entries.events[self.events:] if e['entry']]
         self.events = len(d.entries.events)
-        if frame['status'] not in RACING or share is None or not d.tank:
+        if frame['status'] not in RACING or not isfinite(here) or not d.tank:
             self.ahead.clear()
             self.lately.clear()
             return out
@@ -191,22 +227,27 @@ class Engineer:
             for item in rel[side][:2]:
                 if item['seconds'] is not None and item['seconds'] < DUEL and self.duel(t, item['car']):
                     self.lately[item['car']] = t.now, sign * item['seconds']
-        crossed = before is not None and before < SPOT <= share < before + .1
-        if not (close or crossed):
+        # The lap at whose end he is. While the next pit entry is close he looks at a stop there, once.
+        lap = lap_of(self.gate, floor(here - self.gate + .5) + self.gate)
+        begin, gate = self.togo(t, self.ref['entry']), self.togo(t, self.gate)
+        look = (None not in (begin, gate) and begin < gate and (gate <= LEAD or begin <= REACT)
+                and lap_of(self.gate, next_at(t, t.own, self.gate)) == lap != self.looked)
+        if not (close or look):
             return out
 
         def say(kind, text, **facts):
             self.last = t.now
             out.append(dict(kind=kind, lap=lap, text=text, **facts))
         view = complete(t)
-        if crossed:
+        if look:
+            self.looked = lap
             for car, seconds in paces(view).items():
                 self.paces[car].append(seconds)
-        last, left, likely = self.fuel(d, view, share, lap)
+        last, left, likely = self.fuel(d, view)
         if left is None:
             return out
         if left > -SURE:
-            if not crossed or lap < SETTLED:
+            if not look or lap < SETTLED:
                 return out
             if likely < SPARE and 'fuel' not in self.said:
                 self.said.add('fuel')
@@ -216,7 +257,7 @@ class Engineer:
                 out.append(dict(kind='quiet', lap=lap, left=round(likely, 2)))
             return out
         # The lap on which another car comes in is as good as over for the own one too.
-        if close and last > (lap if share > .5 else lap - 1) and t.now - self.last >= PAUSE:
+        if close and last > lap and t.now - self.last >= PAUSE:
             seconds, car = max(close)
             self.duels[car] = lap
             if seconds > 0:
@@ -226,7 +267,7 @@ class Engineer:
                     car=self.name(car))
             else:
                 say('behind', f'Auto {self.name(car)} hinter dir ist in der Box. Bleib draußen.', car=self.name(car))
-        if not crossed:
+        if not look:
             return out
         facts, found = dict(last=last), None
         if not frame['yellow'] and frame['status'] != 'tyres':

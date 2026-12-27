@@ -1,22 +1,24 @@
-"""Passive Monza full experiments. All IDs are CarIdx, all time units seconds."""
+"""Who comes in and who drives on. All IDs are CarIdx, all time units seconds."""
 from collections import defaultdict, deque
 from statistics import median
+from types import SimpleNamespace
 import math
 
 import numpy as np
 
+from engineer.strategy.pitlane import gate_of, lap_of
 from engineer.strategy.rejoin import through
 
-# Monza full: observed pit status edge near .9824. Require the whole
-# .978-.990 decision zone to be observed for a negative label.
-ISSUE = .75
-BEGIN, END = .978, .990
+MONZA = SimpleNamespace(enter=.9824, length=5750.8, missing=())
+ISSUE = .2324           # laps before pit road at which the forecast is made
+BEGIN, END = 25., 44.   # metres before and behind its beginning that have to be seen to say that a car drove on
 
 
 class Entries:
-    """One forecast per opponent lap, labelled only after observing the gate."""
+    """One forecast per opponent lap, labelled only after observing the gate, which is where pit road begins."""
 
-    def __init__(self):
+    def __init__(self, lane=MONZA):
+        self.lane = lane
         self.previous = None
         self.key = None
         self.clear = set()
@@ -29,6 +31,7 @@ class Entries:
         self.events = []
         self.tick = None
         self.estimates = {}
+        self.unsure = {}  # car: where and when it came in, as long as it is only assumed where pit road begins
 
     def rates(self, car, cls, lap):
         # Shrink the recent field rate toward all earlier decisions of this
@@ -51,12 +54,19 @@ class Entries:
                                    support=recent, prior_stop=stopped)
         return dict(self.estimates[key])
 
+    def zone(self):
+        """The shares of the lap between which it shows whether a car comes in."""
+        lane = self.lane
+        return (lane.enter-BEGIN/lane.length) % 1, (lane.enter+END/lane.length) % 1
+
     def close(self):
         for rec in self.pending.values():
             self.outcomes.append(dict(rec, label=None, resolved=None))
         self.pending.clear()
 
-    def feed(self, row):
+    def feed(self, row, progress=None):
+        """`progress` are the laps of all cars where they are known better than from the counter, which can be a lap off
+        right at the line."""
         tick = int(row['SessionTick'])
         own = int(row['PlayerCarIdx'])
         x = np.asarray(row['CarIdxLapDistPct'])
@@ -70,6 +80,7 @@ class Entries:
             self.clear.clear()
             self.decided.clear()
             self.published.clear()
+            self.unsure.clear()
             self.tick = None
             self.key = key
         if self.tick == tick:
@@ -85,23 +96,29 @@ class Entries:
         n = np.asarray(row['CarIdxLapCompleted'])
         cls = np.asarray(row['CarIdxClass'])
         surface = np.asarray(row['CarIdxTrackSurface'])
-        visible = (x >= 0) & (x <= 1) & (n >= 0) & (cls >= 0) & (surface >= 0)
+        gate, length = self.lane.enter, self.lane.length
+        place = np.array(n+x if progress is None else progress, dtype=float)
+        visible = (x > -.5) & (x <= 1) & (n >= 0) & (cls >= 0) & (surface >= 0) & np.isfinite(place)
         if 0 <= own < len(x):
             visible[own] = False
         previous = self.previous
-        self.previous = x.copy(), n.copy(), pit.copy(), visible.copy()
+        self.previous = place, pit.copy(), visible
         if previous is None or not consecutive:
             self.clear.clear()
             return []
-        old, laps, inside, seen = previous
-        continuous = visible & seen & (n == laps) & (x >= old) & (x-old < .01)
+        before, inside, seen = previous
+        with np.errstate(invalid='ignore'):
+            continuous = visible & seen & (place >= before) & (place-before < .01)
+            # Laps to the gate it is nearest to, negative before it.
+            old, at = ((p-gate+.5) % 1-.5 for p in (before, place))
         road = continuous & ~inside & ~pit & (surface == 3)
+        begin, end = -BEGIN/length, END/length
         self.clear = {i for i in self.clear if road[i]}
-        self.clear.update(np.flatnonzero(road & (old < BEGIN) & (x >= BEGIN)).tolist())
+        self.clear.update(np.flatnonzero(road & (old < begin) & (at >= begin)).tolist())
         emitted = []
         # Issue before resolving any other car on this tick.
-        for car in np.flatnonzero(road & (old < ISSUE) & (x >= ISSUE)).tolist():
-            lap = int(n[car])+1
+        for car in np.flatnonzero(road & (old < -ISSUE) & (at >= -ISSUE)).tolist():
+            lap = lap_of(gate,place[car])
             index = car, lap
             if index in self.published:
                 continue
@@ -110,21 +127,30 @@ class Entries:
                        **self.rates(car,int(cls[car]),lap))
             self.pending[index] = rec
             emitted.append(dict(rec, kind='forecast'))
-        entry = continuous & ~inside & pit & (x >= BEGIN) & (x <= END)
-        passed = road & (old < END) & (x >= END)
-        for car in np.flatnonzero(entry | passed).tolist():
-            lap = int(n[car])+1
+        came = continuous & ~inside & pit
+        entry = came & (at >= begin) & (at <= end)
+        known = 'enter' not in self.lane.missing
+        passed = road & (old < end) & (at >= end) & known
+        found = [(car,float(place[car]),tick,bool(entry[car])) for car in np.flatnonzero(entry | passed).tolist()
+                 if entry[car] or car in self.clear]
+        if not known:
+            self.unsure.update({car:(float(place[car]),tick) for car in np.flatnonzero(came).tolist()})
+        elif self.unsure:  # by now a car has shown where pit road begins
+            found = [(car,at,then,True) for car,(at,then) in self.unsure.items()
+                     if begin <= (at-gate+.5) % 1-.5 <= end] + found
+            self.unsure.clear()
+        for car,at,then,positive in found:
+            lap = lap_of(gate,at)
             index = car, lap
-            if index in self.decided or not entry[car] and car not in self.clear:
+            if index in self.decided:
                 continue
             self.decided.add(index)
             self.clear.discard(car)
-            positive = bool(entry[car])
             self.estimates.clear()
             self.prior.append((int(cls[car]),lap,bool(self.visits.get(car)),positive))
             if positive:
-                self.visits[car].append((lap,tick))
-            event = dict(session=key[0], car=car, lap=lap, tick=tick, entry=positive)
+                self.visits[car].append((lap,then))
+            event = dict(session=key[0], car=car, lap=lap, tick=then, entry=positive)
             self.events.append(event)
             emitted.append(dict(event,kind='gate'))
             if index in self.pending:
@@ -156,6 +182,7 @@ def window(traffic, blind, entries, option, entry, service_spread=6., pace_sprea
     share = option['place'] % 1
     horizon = option['seconds']
     margin = option['clear']
+    begin, end = entries.zone()
     unknown = {int(i) for i in option['unknown']} | blind.ranked | set(blind.last)
     unknown.discard(own)
     if not 0 <= pace_spread < 1 or not 0 <= service_spread < math.inf or not 0 <= horizon < math.inf:
@@ -173,7 +200,7 @@ def window(traffic, blind, entries, option, entry, service_spread=6., pace_sprea
         pit_age = (traffic.tick-confirmed[-1][1])/traffic.hz if confirmed else None
         in_lane = (not road and pit_age is not None and 0 <= pit_age <= 60 and
                    stamp >= confirmed[-1][1]/traffic.hz and math.isfinite(at)
-                   and (at%1 >= BEGIN or at%1 < share))
+                   and (at-begin)%1 < (share-begin)%1)
         if (not road and not in_lane) or not math.isfinite(at) or age > 30 or group != traffic.classes[own]:
             remaining[car] = ('different_class' if group != traffic.classes[own] else
                               'stale' if age > 30 else 'not_driving')
@@ -185,9 +212,9 @@ def window(traffic, blind, entries, option, entry, service_spread=6., pace_sprea
         pace = median(times) if len(times)>=2 else lap
         if in_lane:
             age = pit_age
-            at = confirmed[-1][0]-1+.9824
+            at = gate_of(entries.lane.enter,confirmed[-1][0])
         first = at + (share-at)%1
-        gate = at if in_lane or entry <= at%1 <= END else at + (entry-at)%1
+        gate = at if in_lane or (at-entry)%1 <= (end-entry)%1 else at + (entry-at)%1
         duration = through(profile,at,first)*pace/lap
         best = {}
         # Smallest conflict distance per branch, including neighbouring laps.

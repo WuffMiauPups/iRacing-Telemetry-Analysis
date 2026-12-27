@@ -8,6 +8,7 @@ import pytest
 from engineer.strategy import calls as module
 from engineer.strategy.calls import Engineer
 from engineer.strategy.driver import Driver
+from engineer.strategy.pitlane import gate_of, lap_of
 from engineer.strategy.stops import GATE
 from engineer.strategy.traffic import DRIVING, PIT, SECTORS, UNSEEN
 
@@ -19,20 +20,21 @@ REF = dict(track='monza full', car='Ferrari 296 GT3', entry=.9, rate=2.5, litres
 class Race:
     """Car 0 is the own one. `cars` are (seconds behind the first place, laps at whose end it stops)."""
 
-    def __init__(self, cars, stops=(5,), length=900., fuel=TANK, added=20., hidden=(), tank=TANK, delays=None, timed=0.):
+    def __init__(self, cars, stops=(5,), length=900., fuel=TANK, added=20., hidden=(), tank=TANK, delays=None, timed=0., line=0.):
         self.cars = [(cars[0], tuple(stops)), *cars[1:]] if not isinstance(cars[0], tuple) else list(cars)
         self.length, self.level, self.added, self.hidden, self.tank = length, fuel, added, set(hidden), tank
         self.delays, self.timed = delays or {}, timed  # sector times are there from `timed` on
+        self.line, self.gate = line, (GATE + line) % 1  # the line is so many laps further back than at Monza
 
     def place(self, car, now):
         """Progress, whether it is on pit road, and its entries up to now. A stop takes LOSS seconds, all of it in the pits."""
         behind, stops = self.cars[car]
-        at, entries, pit = (now - behind) / LAP, [], False
+        at, entries, pit = (now - behind) / LAP + self.line, [], False
         for lap in stops:
-            gate = lap - 1 + GATE
+            gate = gate_of(self.gate, lap)
             if at < gate:
                 break
-            entries.append((lap, (gate * LAP + behind + LOSS * len(entries)) * 60))
+            entries.append((lap, ((gate - self.line) * LAP + behind + LOSS * len(entries)) * 60))
             lost = min((at - gate) * LAP, LOSS + self.delays.get(car, 0.))
             pit = lost < LOSS + self.delays.get(car, 0.)
             at -= lost / LAP
@@ -46,29 +48,32 @@ class Race:
             place = np.array([f[0] for f in found])
             state = np.array([UNSEEN if car in self.hidden else PIT if f[1] else DRIVING for car, f in enumerate(found)])
             for car in range(1, size):
-                gates = int(np.floor(place[car] - GATE)) + 1
+                gates = lap_of(self.gate, np.floor(place[car] - self.gate) + self.gate)
                 while seen[car] < gates and car not in self.hidden:
                     seen[car] += 1
                     events.append(dict(car=car, lap=seen[car], entry=any(lap == seen[car] for lap, _ in found[car][2])))
             t = SimpleNamespace(now=float(now), hz=60, own=own, classes=np.ones(size, int), state=state,
                                 progress=np.where(state == UNSEEN, np.nan, place), sectors=np.full((size, SECTORS), LAP / SECTORS if now >= self.timed else np.nan),
                                 age=np.where(state == UNSEEN, np.inf, 0.), passed=[{} for _ in range(size)])
-            fuel, since = self.level, 0.
+            fuel, since = self.level, self.line
             for lap, _ in found[own][2]:
                 if not found[own][1] or lap != found[own][2][-1][0]:
-                    fuel, since = min(self.tank, fuel - USE * (lap - since) + self.added), lap
+                    fuel, since = min(self.tank, fuel - USE * (lap + self.line - since) + self.added), lap + self.line
             yield now, t, found, events, fuel - USE * (place[own] - since)
 
-    def run(self, change=None):
+    def run(self, change=None, start=30.):
         """Everything he says and notes, as (seconds, call)."""
-        engineer, out = Engineer(REF, lambda car: str(car + 10)), []
-        for now, t, found, events, level in self.frames():
+        move = lambda share: (share + self.line) % 1
+        ref = dict(REF, enter=self.gate, entry=move(REF['entry']), points={
+            name: dict(point, share=move(point['share'])) for name, point in REF['points'].items()})
+        engineer, out = Engineer(ref, lambda car: str(car + 10)), []
+        for now, t, found, events, level in self.frames(start):
             at, pit, _ = found[0]
             blind = SimpleNamespace(ranked=set(range(len(self.cars))),
                                     last={car: (now, f[0], 1, not f[1]) for car, f in enumerate(found) if car not in self.hidden})
             d = SimpleNamespace(field=SimpleNamespace(traffic=t, blind=blind), clock=self.length - now, limit=None, tank=self.tank,
                                 entries=SimpleNamespace(visits={car: f[2] for car, f in enumerate(found) if car and f[2]}, events=events),
-                                last=(0, at % 1, level), since=(0., self.level), added=self.added, tyres=None, used=lambda: USE,
+                                last=(0, at % 1, level), since=(self.line, self.level), added=self.added, tyres=None, used=lambda: USE,
                                 fits=lambda added, laps: added)
             near = sorted(((found[car][0] - at) * LAP, car) for car in range(1, len(found)) if t.state[car] == DRIVING)
             rel = dict(ahead=[dict(car=car, seconds=gap) for gap, car in near if gap >= 0],
@@ -96,6 +101,42 @@ def test_he_calls_the_car_in_on_the_last_lap_with_fuel():
     assert spoken(out)[1][2].startswith('Box, Box. Letzte Runde mit Sprit.')
     # He speaks on the straight before the last corner.
     assert all(call['lap'] - 1 + .73 <= at / LAP < call['lap'] - 1 + .74 for at, call in out if call.get('text'))
+
+
+@pytest.mark.parametrize('line', [.01, .05, .3, -.08])
+@pytest.mark.parametrize('cars', [
+    [0., (50., (5,))], [0., (1., (3,))], [0., (-.6, (4,)), (50., (5,))], [0., (2., (3,)), (50., (5,))],
+    [0., *((gap, (5,)) for gap in (-6., -4.5, -3.2, 3.2, 4.5, 6.))]])
+def test_he_says_the_same_wherever_the_line_is(line, cars):
+    # Pit road can lie before the line, behind it or on both sides. The race ends so that all have the same laps, and
+    # no car is seen exactly on a mark, where rounding decides.
+    def told(line):
+        return [(round(at), *map(call.get, ('kind', 'text', 'lap', 'said', 'was', 'right', 'last')))
+                for at, call in Race(cars, length=850. - max(0., line) * LAP, line=line).run(start=30.1)]
+    assert told(line) == told(0.) and any(kind == 'box' for _, kind, *_ in told(line))
+
+
+def test_he_speaks_once_for_every_pit_entry_also_if_the_way_there_seems_to_get_longer(monkeypatch):
+    # The times of the sectors ahead change when others are taken for them.
+    cars = [0., (40., (5,)), (-60., (5,))]
+    calm, real = spoken(Race(cars, length=800.).run()), Engineer.togo
+    monkeypatch.setattr(Engineer, 'togo', lambda self, t, share: real(self, t, share) + (3. if t.now % 4 < 2 else 0.))
+    assert spoken(Race(cars, length=800.).run()) == calm and [kind for _, kind, _ in calm] == ['next', 'box']
+
+
+@pytest.mark.parametrize('start, told', [(465., True), (485., True), (489.9, True), (490.1, False), (497., False)])
+def test_he_speaks_as_long_as_the_forecast_can_still_be_made(start, told):
+    # The app was started that late. From 490 s on a stop on this lap would already cost time.
+    out = Race([0., (50., (5,))]).run(start=start)
+    assert [(lap, kind) for lap, kind, _ in spoken(out)] == ([(5, 'box')] if told else [])
+    assert all(at == start or at < 474. for at, call in out if call.get('text') and start > 473.)
+
+
+def test_he_speaks_in_time_where_a_stop_costs_time_long_before_pit_road(monkeypatch):
+    monkeypatch.setitem(REF, 'entry', .68)  # 30 seconds before
+    out = Race([0., (50., (5,))]).run()
+    assert [(lap, kind) for lap, kind, _ in spoken(out)] == [(4, 'next'), (5, 'box')]
+    assert all(at % LAP == pytest.approx(.68 * LAP - module.REACT, abs=.5) for at, call in out if call.get('text'))
 
 
 def test_he_says_nothing_about_the_pits_where_the_fuel_lasts():
@@ -163,7 +204,7 @@ def test_a_car_that_holds_him_up_is_named_once_and_judged_after_the_stops():
 
 def test_the_first_lap_without_any_sector_times_does_no_harm():
     out = Race([0., (1.5, (3,)), (50., (5,))], timed=130.).run()
-    assert [(lap, kind) for lap, kind, _ in spoken(out)]== [(4, 'behind'), (4, 'next'), (5, 'box')]
+    assert [(lap, kind) for lap, kind, _ in spoken(out)] == [(3, 'behind'), (4, 'next'), (5, 'box')]
 
 
 def test_the_stop_of_a_car_behind_is_told_too():

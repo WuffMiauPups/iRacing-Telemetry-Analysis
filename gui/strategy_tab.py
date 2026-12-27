@@ -1,11 +1,10 @@
 """Race display. Only frozen estimates and contemporaneous observations."""
 from bisect import bisect_left
 import json
-from pathlib import Path
 import time
 
 from PySide6.QtCore import Qt, QPointF, QRectF, QTimer, Slot
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QComboBox,
                                QSlider, QLabel, QApplication)
 
@@ -13,8 +12,11 @@ from engineer.strategy.driver import REPLAY, LIMIT, empty
 from gui.style import font, text
 from gui.voice import Bar
 from telemetry.theme import BG, FIGURES, FONT, INK, LINE, MUTED as DIM, OTHER as BLUE, PANEL, RAISED, WARN, YOU, mix
+from telemetry.track_db import load_track
 
 ALERT = mix(WARN,PANEL,.16)
+# Where the example race was driven, and where B and C are there. Its frames do not say so.
+MONZA = dict(title='Monza   /   GT3',key='Autodromo Nazionale Monza',marks=dict(B=.075,C=.14458))
 NOTES = dict(waiting='Warte auf Renntelemetrie',missing='Daten fehlen',stale='Daten veraltet',
              pit='Boxengasse',tyres='Reifenservice ohne Referenz',no_service='Kein Tankservice',
              repair='Pflichtreparatur  ·  Dauer offen, keine Prognose',
@@ -22,7 +24,7 @@ NOTES = dict(waiting='Warte auf Renntelemetrie',missing='Daten fehlen',stale='Da
              black='Black Flag  ·  Art der Strafe offen, keine Prognose',
              disqualified='Disqualifiziert  ·  keine Prognose',
              over='Kein Stopp mehr  ·  danach bliebe keine Runde',
-             finish='Zielflagge',unsupported='Bisher nur für Monza mit dem Ferrari 296 GT3',
+             finish='Zielflagge',unsupported='Startet im Rennen  ·  nicht auf Ovalen',
              replay_missing='Replay nicht gefunden',running='Sammle Abschnittszeiten')
 
 
@@ -49,11 +51,22 @@ class Board(QWidget):
         self.frame = empty('waiting')
         self.selected = 0
         self.replay = True
-        path = Path(__file__).resolve().parents[1]/'track_db'/'autodromo_nazionale_monza.json'
-        try:
-            self.track = json.loads(path.read_text(encoding='utf8'))['points']
-        except (OSError,ValueError,KeyError):
-            self.track = []
+        self.track = []  # the map
+        self.key = None  # of this track
+        self.again = 0.  # when to look for it once more
+
+    def where(self):
+        """The track of this frame, nothing where there is none."""
+        return self.frame.get('where') or (MONZA if self.replay else {})
+
+    def take(self,frame):
+        """Show this frame, with the map of its track. On a new track there is none before the first lap is driven."""
+        self.frame = frame
+        key = self.where().get('key')
+        if key!=self.key or not self.track and time.monotonic()>=self.again:
+            self.key,self.again = key,time.monotonic()+5
+            self.track = key and load_track(key) or []
+        self.update()
 
     def transform_size(self):
         scale = min(self.width()/1180,self.height()/632)  # the panels reach from 10 to 1190 and from 8 to 640
@@ -86,7 +99,7 @@ class Board(QWidget):
             left = x if align=='left' else x-width if align=='right' else x-width/2
             p.drawText(QRectF(left,y-size,width,size*2),alignment|Qt.AlignVCenter,str(s))
 
-        f = self.frame
+        f,where = self.frame,self.where()
         plans = f['plans']
         selected = min(self.selected,len(plans)-1)  # the list gets shorter towards the end of the race
         plan = plans[selected] if plans else None
@@ -94,7 +107,8 @@ class Board(QWidget):
         color = BLUE if self.replay else YOU
         rect(28,26,96,36,mix(color,PANEL,.2),8)
         label(76,43,'Replay' if self.replay else 'Live',16,color,True,'center')
-        label(143,43,'Monza   /   GT3',23)
+        title = QFontMetricsF(font(23,QFont.DemiBold,FIGURES)).elidedText(where.get('title') or '',Qt.ElideRight,250)
+        label(143,43,title,23)
         own = '#'+f['own'] if f.get('own') else '—'
         label(415,43,own,24,DIM)
         for x,title,datum in [(543,'Klasse',f"P{f['pos']}" if f.get('pos') else '—'),
@@ -181,7 +195,7 @@ class Board(QWidget):
             p.setBrush(Qt.NoBrush)
             p.setPen(QPen(QColor('#454b52'),5,Qt.SolidLine,Qt.RoundCap,Qt.RoundJoin))
             p.drawPath(route)
-            for fraction,c,name in [(.075,BLUE,'B'),(.14458,BLUE,'C'),(f.get('share'),YOU,'')]:
+            for name,fraction,c in [*((n,at,BLUE) for n,at in where.get('marks',{}).items()),('',f.get('share'),YOU)]:
                 if fraction is None:
                     continue
                 _,x,y = min(self.track,key=lambda a:abs(a[0]-fraction))
@@ -204,7 +218,8 @@ class Board(QWidget):
                     label(756+j*89,y,'#'+number,24)
             label(585,610,'Risikoliste · keine Reihenfolge',15,DIM,False)
             tyres = ' mit vier neuen Reifen' if f.get('tyres') else ''
-            label(1165,610,'Boxenverlust'+tyres+'   '+value(plan['loss'],1,' s'),18,INK,True,'right',380)
+            about = ' ca. ' if where.get('about') else '   '
+            label(1165,610,'Boxenverlust'+tyres+about+value(plan['loss'],1,' s'),18,INK,True,'right',380)
         else:
             label(586,494,NOTES.get(f['status'],'—'),23,DIM,True,'left',560)
             label(586,558,'B    100 m      C    500 m',18,BLUE)
@@ -302,8 +317,7 @@ class StrategyTab(QWidget):
                 self.frame_data = True
                 self.jump('R11')
             except (OSError,ValueError,KeyError,IndexError):
-                self.board.frame = empty('replay_missing')
-                self.board.update()
+                self.board.take(empty('replay_missing'))
                 return
         self.seek(self.slider.value())
 
@@ -325,8 +339,7 @@ class StrategyTab(QWidget):
             delay = (f['tick']-f['issued'])/60 if f.get('issued') is not None else 0
             if age<0 or age+delay>LIMIT:
                 f = empty('stale')
-        self.board.frame = f
-        self.board.update()
+        self.board.take(f)
 
     def jump(self,key):
         if self.frame_data:
@@ -338,10 +351,9 @@ class StrategyTab(QWidget):
     def seek(self,index):
         if not self.frame_data or not self.replay:
             return
-        self.board.frame = self.frames[index]
+        self.board.take(self.frames[index])
         self.engineer.show_calls(tuple(call for i,call in self.calls if i<=index))
         self.elapsed.setText(clock((self.ticks[index]-self.ticks[0])/60))
-        self.board.update()
 
     def pause(self):
         if self.timer.isActive():

@@ -35,6 +35,53 @@ def test_gate_outcomes_frozen_before_entry_and_no_stop():
     assert predictions[0]==predictions[1]
 
 
+@pytest.mark.parametrize('move', [.005,.04,-.09])
+def test_the_forecasts_are_the_same_wherever_the_line_is(move):
+    # The same drive on a track whose line is so many laps further back.
+    known = Entries()
+    list(watch(event_stream(True),known,lambda e:None))
+    entries = Entries(SimpleNamespace(enter=(.9824+move)%1,length=5750.8,missing=()))
+    for r in event_stream(True):
+        place = 10+r['CarIdxLapDistPct'][1]+move
+        r['CarIdxLapCompleted'][1],r['CarIdxLapDistPct'][1] = divmod(place,1)
+        entries.feed(r)
+    assert entries.outcomes==known.outcomes and entries.outcomes[0]['label'] is True
+    assert entries.visits==known.visits and entries.prior==known.prior
+
+
+def test_only_entries_count_as_long_as_the_beginning_of_pit_road_is_assumed():
+    lane = SimpleNamespace(enter=.9824,length=5750.8,missing={'enter'})
+    for pit in (True,False):
+        entries = Entries(lane)
+        for r in event_stream(pit):
+            entries.feed(r)
+        assert [e['entry'] for e in entries.events]==([True] if pit else [])
+
+
+def test_who_came_in_before_pit_road_was_found_is_counted_once_it_is():
+    # It begins 186 m before the place that is assumed. Cars 1 and 2 come in there, car 3 is said to be in the pits
+    # for a moment out on the track.
+    lane = SimpleNamespace(enter=.9824,length=5750.8,missing={'enter'})
+    entries = Entries(lane)
+    def cars(tick):
+        r = row(tick,.947+tick*.001)
+        for name in r:
+            if name.startswith('CarIdx'):
+                r[name] = [*list(r[name])[:2],*[list(r[name])[1]]*2]
+        r['CarIdxLapDistPct'][2:] = .945+tick*.001,.6+tick*.001
+        r['CarIdxOnPitRoad'][1:] = tick>=4,tick>=6,tick==5
+        return r
+    for tick in range(10):
+        entries.feed(cars(tick))
+    assert not entries.events and not entries.visits
+    lane.enter,lane.missing = .95,set()
+    emitted = entries.feed(cars(10))
+    assert dict(entries.visits)=={1:[(11,4)],2:[(11,6)]}
+    assert [(e['car'],e['tick'],e['entry']) for e in emitted if e['kind']=='gate']==[(1,4,True),(2,6,True)]
+    entries.feed(cars(11))
+    assert len(entries.events)==2 and not entries.unsure
+
+
 def test_visibility_gap_is_not_evidence_of_staying_out():
     for missing in ('pit','tick','car'):
         source = event_stream()

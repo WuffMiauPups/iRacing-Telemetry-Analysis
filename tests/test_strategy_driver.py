@@ -6,13 +6,15 @@ import time
 import pytest
 
 from engineer.strategy import driver
+from engineer.strategy.pitlane import find
 from tests.test_field_ledger import sample
+from tests.test_pit_lanes import UNKNOWN, lap
 
 
 def engine(monkeypatch):
-    spec = dict(track='monza full',car='Ferrari 296 GT3',entry=.89,points={
+    spec = dict(track='monza full',car='Ferrari 296 GT3',enter=.9824,entry=.89,doubt=(0.,0.),points={
                 'B':dict(share=.07), 'C':dict(share=.14)})
-    monkeypatch.setattr(driver,'reference',lambda:spec)
+    monkeypatch.setattr(driver,'reference',lambda lane,car:spec)
     obj = driver.Driver(spec['track'],spec['car'],{0:'26',1:'15'})
     obj.build = lambda added:[dict(lap=11,top_b=['15'],top_c=['15'])]
     return obj
@@ -82,6 +84,29 @@ def test_driver_thread_and_overshoot(monkeypatch):
     finally:
         live.close()
     assert not live.thread.is_alive()
+
+
+def test_what_stops_the_display_is_named_once(monkeypatch,capsys):
+    model = engine(monkeypatch)
+    class Layout(dict):
+        def value(self,data,key):
+            return data[key]
+    def fail(row):
+        raise RuntimeError('broken')
+    monkeypatch.setattr(model,'feed',fail)
+    live = driver.LiveDriver(model,1)
+    try:
+        data = dict(row(30,.8),CarIdxPosition=[8,7],CarIdxLastLapTime=[108,108])
+        for _ in range(3):
+            live.take(SimpleNamespace(data=data,layout=Layout(data),time=time.time()))
+        for _ in range(200):
+            if live.error and live.queue.empty():
+                break
+            time.sleep(.005)
+        assert live.current()['status']=='missing'
+    finally:
+        live.close()
+    assert capsys.readouterr().out.count('RuntimeError: broken')==1
 
 
 def test_what_the_engineer_says_goes_into_the_record_and_to_the_page(monkeypatch, tmp_path):
@@ -307,6 +332,38 @@ def test_a_lap_with_yellow_in_it_is_not_in_the_consumption(monkeypatch, yellow, 
             fuel -= (lap+1)/1000
     assert list(model.uses) == pytest.approx(uses, abs=.01)
     assert use == (pytest.approx(sum(a*b for a,b in zip(uses,(1,2,3)))/6, abs=.01) if len(uses) == 3 else None)
+
+
+@pytest.mark.parametrize('seconds, uses', [((40,41,39),3), ((500,510,505),3), ((100,151,101),2), ((100,149,101),3)])
+def test_laps_of_any_length_are_in_the_consumption_but_not_a_slow_one(monkeypatch,seconds,uses):
+    # A sample every tenth of a second, 3 l a lap. The first lap has no line before it, the last none after it.
+    model,tick,fuel = engine(monkeypatch),0,60.
+    model.reset()
+    for length in (10,*seconds,10):
+        for n in range(length*10):
+            model.fuel(dict(row(0,n/length/10),FuelLevel=fuel),tick)
+            tick += 6
+            fuel -= 3/length/10
+    assert list(model.uses)==pytest.approx([3.]*uses,abs=.01)
+
+
+def test_a_car_that_shows_pit_road_changes_the_forecast():
+    lane = find(UNKNOWN)
+    model = driver.Driver('somewhere','Ferrari 296 GT3',{0:'26',1:'15'},lane=lane)
+    before,frames = model.ref,[]
+    for tick,(share,pit) in enumerate(lap(),1):
+        data = row(tick,.5)
+        data.update(CarIdxLapDistPct=[.5,share],CarIdxOnPitRoad=[False,pit],CarIdxLapCompleted=[10,10+(share<.5)])
+        frames.append(model.feed(data))
+    first,last = (frame['where'] for frame in (*filter(None,frames),)[::len([*filter(None,frames)])-1])
+    assert first['title']==last['title']=='Somewhere' and first['about'] and last['about']
+    assert model.ref is not before and model.engineer.ref is model.ref
+    assert model.engineer.stops.gate==model.ref['enter']==pytest.approx(.95,abs=.0003)
+    assert last['marks']=={'B':pytest.approx(.05+100/4000,abs=.0003),'C':pytest.approx(.05+500/4000,abs=.0003)}
+    assert first['marks']!=last['marks']
+    # The stop of the car that showed it counts, though it came in 120 m before the place that was assumed.
+    came = next(tick for tick,(_,pit) in enumerate(lap(),1) if pit)
+    assert dict(model.entries.visits)=={1:[(11,came)]}
 
 
 def test_missing_counts_the_cars_that_never_showed_up(monkeypatch):

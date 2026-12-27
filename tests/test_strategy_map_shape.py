@@ -49,6 +49,31 @@ def test_the_circuit_keeps_its_shape(drawn, wide, high, width, height):
     assert box.width() / box.height() == pytest.approx(wide / high, rel=.001)
 
 
+def test_the_map_is_that_of_the_track(drawn, monkeypatch):
+    now, maps = [100.], {'Autodromo Nazionale Monza': oval(.5, 1), 'Road America - Full Course': oval(1, .5)}
+    monkeypatch.setattr(strategy_tab.time, 'monotonic', lambda: now[0])
+    monkeypatch.setattr(strategy_tab, 'load_track', maps.get)
+    board = strategy_tab.Board()
+    board.take(strategy_tab.empty('waiting'))  # the example race
+    assert board.track is maps['Autodromo Nazionale Monza']
+    board.replay = False
+    board.take(strategy_tab.empty('waiting'))
+    assert board.track == []
+    where = dict(title='Road America', key='Road America - Full Course', about=True, marks=dict(B=.07, C=.13))
+    board.take(dict(strategy_tab.empty('running'), where=where))
+    assert board.track is maps[where['key']]
+    # On a new track the map comes with the first lap.
+    where = dict(where, key='Somewhere')
+    board.take(dict(strategy_tab.empty('running'), where=where))
+    assert board.track == []
+    maps['Somewhere'] = oval(1, 1)
+    board.take(dict(strategy_tab.empty('running'), where=where))
+    assert board.track == []  # not looked for with every frame
+    now[0] += 6
+    board.take(dict(strategy_tab.empty('running'), where=where))
+    assert board.track is maps['Somewhere']
+
+
 def test_the_circuit_stays_in_its_field(drawn):
     box = drawn(oval(1, 1), 1200, 650)
     # Beside the edge of the panel and the text to the right of it, with room for the width of the line.
