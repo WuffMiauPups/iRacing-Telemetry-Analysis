@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, Q
 
 from engineer.strategy.driver import REPLAY, LIMIT, empty
 from gui.style import font, text
+from gui.voice import Bar
 from telemetry.theme import BG, FIGURES, FONT, INK, LINE, MUTED as DIM, OTHER as BLUE, PANEL, RAISED, WARN, YOU, mix
 
 ALERT = mix(WARN,PANEL,.16)
@@ -211,9 +212,11 @@ class Board(QWidget):
 
 
 class StrategyTab(QWidget):
-    def __init__(self,offline=False):
+    def __init__(self,offline=False,logs=None):
+        """`logs` is the folder of the recordings, each with what the race engineer said in it."""
         super().__init__()
         self.board = Board()
+        self.engineer = Bar(logs=logs)
         self.frame_data = None
         self.live = empty('waiting')
         self.replay = offline
@@ -234,6 +237,7 @@ class StrategyTab(QWidget):
         head.addWidget(self.source)
         layout.addLayout(head)
         layout.addWidget(self.board,1)
+        layout.addWidget(self.engineer)
         controls = QHBoxLayout()
         layout.addLayout(controls)
         self.play = QPushButton('Start')
@@ -274,6 +278,7 @@ class StrategyTab(QWidget):
             if self.isVisible():
                 self.load()
         else:
+            self.engineer.show_calls(self.engineer.heard)
             self.refresh()
 
     def showEvent(self,event):
@@ -292,6 +297,7 @@ class StrategyTab(QWidget):
                 self.marks = payload['marks']
                 self.frames = payload['frames']
                 self.ticks = [f['tick'] for f in self.frames]
+                self.calls = [(i,call) for i,f in enumerate(self.frames) for call in f.get('calls',())]
                 self.slider.setRange(0,len(self.frames)-1)
                 self.frame_data = True
                 self.jump('R11')
@@ -304,6 +310,10 @@ class StrategyTab(QWidget):
     @Slot(dict)
     def on_snapshot(self,snapshot):
         self.live = (snapshot.get('strategy') or empty('unsupported')) if snapshot.get('connected') else empty('waiting')
+        if 'race' in self.live:
+            self.engineer.hear(self.live['race'],self.live['calls'])
+            if not self.replay:
+                self.engineer.show_calls(self.engineer.heard)
         self.refresh()
 
     def refresh(self):
@@ -329,10 +339,13 @@ class StrategyTab(QWidget):
         if not self.frame_data or not self.replay:
             return
         self.board.frame = self.frames[index]
+        self.engineer.show_calls(tuple(call for i,call in self.calls if i<=index))
         self.elapsed.setText(clock((self.ticks[index]-self.ticks[0])/60))
         self.board.update()
 
     def pause(self):
+        if self.timer.isActive():
+            self.engineer.speaker.stop()
         self.timer.stop()
         self.play.setText('Start')
 
@@ -352,6 +365,8 @@ class StrategyTab(QWidget):
         self.cursor_tick += (now-self.last_time)*60*(1,4,16,60)[self.speed.currentIndex()]
         self.last_time = now
         index = max(0,bisect_left(self.ticks,self.cursor_tick)-1)
+        if self.speed.currentIndex()<2:  # faster than that he could not keep up
+            self.engineer.speak(call for i,call in self.calls if self.slider.value()<i<=index)
         self.slider.setValue(index)
         if index>=self.slider.maximum():
             self.pause()

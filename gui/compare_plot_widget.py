@@ -15,9 +15,10 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
-from gui.chart_style import Toolbar, caption, position_times
+from gui.chart_style import Toolbar, caption
 from telemetry import theme
 from telemetry.lap_data import CHANNELS, resample_lap
+from telemetry.mini_sectors import position_times
 
 
 COLOR_A, COLOR_B = theme.A, theme.B

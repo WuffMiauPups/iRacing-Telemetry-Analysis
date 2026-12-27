@@ -29,6 +29,7 @@ number or work on the code.
 ### Analyse
 
 - **Session list.** Every iRacing recording (`.ibt`) with a search and filters for setup, session and result, or your own recordings from `race_logs/` grouped by track.
+- **Report.** Above the charts, in plain sentences: the three corners that cost the most time, with the seconds per lap and what was different in your fastest pass (braking point, minimum speed, back on full throttle), what the straights cost, and how alike your laps were. A click on a corner zooms the lap overlay to it. The arrow on the right folds the report away. It takes three laps at speed, see [below](#the-report).
 - **Lap overlay.** Interactive matplotlib plot of Speed / Gas / Brake / Gear / Steering / Delta-to-Best across track position. Click a lap's legend entry to toggle it. Delta-to-Best is the real time delta in seconds, read from the sim's lap clock. Laps without a valid lap time (outlap, aborted lap) start unticked.
 - **Corner zoom.** The mouse wheel zooms, dragging selects a range, and the *Zoom* list jumps straight to any braking zone of the best lap (◀ / ▶ step through them). Every graph's y-axis re-fits to the visible section, so a single corner fills the plot. Right-drag pans, double-click shows the whole lap again.
 - **Mini-sector heatmap.** 21 sectors × N laps, coloured by delta to sector-best. 3 main-sector dividers drawn. Title shows theoretical best time.
@@ -50,6 +51,7 @@ number or work on the code.
 - **Five levels** by iRating before the race: Anfänger (below 1300), Average, Fortgeschritten (from 2400), Elite (from 3600) and Alien (from 5200), for every class, track and layout found in your downloaded race results.
 - **Qualifying, best race lap and race pace** for the typical driver of a level (median) and for the top five of a split. Race pace is the median of a driver's clean laps.
 - **Your own times beside them**, for every combination you have driven: your best lap, your usual qualifying lap and your usual race pace, the level they reach and the gap to the next one. They come from iRacing's own recordings (`.ibt`) and are worked out the same way: one time per session, then the median. Laps with an incident do not count.
+- **How you got there**, once you have driven a combination on three days: a point per day, the typical times of the five levels as quiet lines behind them, and a sentence on what has changed since the first day. A day takes three dry laps, a qualifying session just one. On days without qualifying or a race your training counts, drawn as a hollow point. Every season has a field of its own, and the temperature of the track stands below each day, because a hot track makes everyone slower.
 - **Seasons stay apart**, because the same track is often more than a second slower in the heat. Wet races are left out, also those where the results mention no rain.
 - **Data.** `eventresults/eventresult-<id>.json` and `eventresults/laps/lapchart-<id>.json` as iRacing's data API returns them. New files are read while the tab is open. The folder stays on your machine, it holds other drivers' names.
 
@@ -59,6 +61,7 @@ number or work on the code.
 - **Detailed CSV** (`telemetry_detailed.csv`): 61 channels at 60 Hz for the Analyse and Vergleich pages: speed, throttle, brake, gear, RPM, steering angle + torque, position, class position, current / last / best lap times, gaps ahead / behind, incidents, fuel level & usage, lateral / longitudinal acceleration, yaw / pitch / roll, velocity XYZ, oil temp & pressure, water temp, voltage, session flags, pit status, delta-to-best-lap.
 - **Lap summary CSV** (`lap_summary.csv`): per-lap aggregated stats under the sim's own lap number: lap time, place and places gained, fuel used, avg / max speed, gear shifts. `LapsDone` counts the laps that are really driven: in a race those up to the finish, else from line to line.
 - **session_meta.json.** Track key, car name, session type, start time, official sector boundaries, car setup and the car / weekend data of the session header. No driver names or IDs. Written once at session start so post-session tools can reload the track layout without an iRacing connection.
+- **Race engineer** (`engineer_calls.jsonl`): in a race the Strategie page covers, every call and every silent forecast, and what became of it.
 - **Continuous lap numbering** (`Lap` of the detailed CSV): handles iRacing's lap-counter resets in Practice mode; `SimLap` beside it is the sim's own number.
 
 ## How the numbers are worked out
@@ -101,6 +104,33 @@ these integrity checks fail:
 
 Theoretical best = sum of the fastest time recorded in each of the 21
 sectors across all accepted laps.
+
+### The report
+
+`telemetry/race_report.py` works on the laps that passed the filters below and
+are not more than 7 % slower than the fastest of them. Each lap becomes a row of
+metres: the length of the track is speed added up over time, the clock is the
+sim's own lap clock.
+
+- **A corner** is where at least half of the laps are off full throttle, braking
+  or not. Full throttle starts at 95 % and ends below 90 %. Lifts and full
+  throttle of less than half a second do not count. It is timed from where a
+  quarter of the laps have lifted to 100 m behind the place where three quarters
+  are back on full throttle, or to the next corner: a pass that spoils the exit
+  pays for it there.
+- **Its cost** is the median time of all laps minus the fastest pass. With the
+  mean, one lap in traffic or with a mistake would move it.
+- **What was different** compares the fastest pass with the median of the others.
+  Less than 5 m or 1 km/h is the same. Where most laps brake twice, the harder
+  braking counts. If nothing of this speaks for the fastest pass, the sentence
+  says whether it won the time on the way in or on the way out.
+- **Straights** are added up and told apart. The fastest lap there often just had
+  a slipstream.
+- **Consistency** is the median distance from the median lap, and of the braking
+  points from the median one in the corner where they vary the most.
+
+Corners have the numbers of the braking zones in the chart, those of the best
+lap. One without a braking zone is called by its place on the lap.
 
 ### Lap filtering
 
@@ -189,6 +219,18 @@ python -m telemetry.lap_analysis race_logs/<session_folder>
 python -m telemetry.track_map <file.ibt> ...
 ```
 
+**A voice of your own for the race engineer.** Without anything behind it the
+command prints the 24 sentences and the numbers that have to be read aloud. One
+recording of all of them, from a phone for example, becomes a voice that the
+Strategie page offers beside those of Windows. Single pieces can be recorded
+again. The folder `voices/` stays out of git.
+
+```bash
+python -m gui.cut_voice
+python -m gui.cut_voice <recording> <name>
+python -m gui.cut_voice <recording> <name> "Satz 07" "Auto 17"
+```
+
 **Without a window.** `python main.py` is the old terminal view. It records and
 finishes a session like the app, but has no analysis.
 
@@ -207,7 +249,11 @@ gui/
   live_tab.py              Live tab: map + timing + sectors + car status
   standby.py               Start page: the last drives, while iRacing is not running
   strategy_tab.py          Strategie tab: pit window, gaps and fuel during a race
-  analyze_tab.py           Analyse tab: session list + 4 plot sub-tabs + CSV export
+  voice.py                 The race engineer: his voice, the last call and the record
+  own_voice.py             His calls put together from recorded sentences and numbers
+  cut_voice.py             Cuts a recording into those pieces, on the command line
+  analyze_tab.py           Analyse tab: session list + report + 4 plot sub-tabs + CSV export
+  report_panel.py          The report above the charts of the Analyse tab
   compare_tab.py           Vergleich tab: two-session overlay + sector delta table
   splits_tab.py            Splitzeiten tab: lap times of five driver levels and your own
   garage_tab.py            Aufzeichnungen tab: every recording and setup, searchable
@@ -220,13 +266,13 @@ gui/
   lap_plot_widget.py       Interactive overlay plot with corner zoom (inside the Analyse tab)
   log_browser_model.py     Tree model for race_logs/ browsing
   style.py                 Fonts, icons, controls and the navigation
-  chart_style.py           Buttons and time axis shared by the charts
+  chart_style.py           Captions, buttons and the canvas shared by the charts
   track_outline.py         The shape of a track, drawn from track_db/
 
 telemetry/
   theme.py                 Every colour by its meaning, and the style of all charts
   names.py                 Readable names for the sim's keys of cars and tracks
-  own_times.py             Your best lap, usual qualifying and race pace per car and track
+  own_times.py             Your best lap, usual qualifying and race pace per car and track, also day by day
   connection.py            Shared-memory interface, non-blocking check_connection
   tick_source.py           Gap-free 60 Hz reader for the shared memory
   recorder.py              Feeds each tick to CSV, archive and track mapper
@@ -238,6 +284,8 @@ telemetry/
   lap_data.py              Pure data helpers shared by GUI + PNG paths, lap times from ticks
   mini_sectors.py          21-sector interpolation + theoretical-best math
   variance_analysis.py     Brake / throttle / steering event clustering
+  race_report.py           The corners that cost the most time, and why, in sentences
+  drive.py                 One drive read and worked out for the Analyse tab, in a process of its own
   session_meta.py          session_meta.json read/write
   session_history.py       Cross-session PB scanner
   session_compare.py       Pure data layer for the Vergleich tab
@@ -249,7 +297,7 @@ telemetry/
   tires.py                 Tire data wrapper (where iRacing exposes it)
 
 engineer/
-  strategy/                Fuel forecast, stops, traffic, what the Strategie page shows
+  strategy/                Fuel forecast, stops, traffic, what the Strategie page shows and the engineer says
   replay/                  Runs recorded races through the strategy
   data/, aero/             Tables from recordings, aero map
 
@@ -259,6 +307,7 @@ tests/                     Run without iRacing: python -m pytest
 
 track_db/                  Per-track layout JSON (checked in; small and reusable)
 race_logs/                 (gitignored) Per-session output folders
+voices/                    (gitignored) Recorded voices of the race engineer
 ```
 
 ## Data flow
@@ -284,7 +333,24 @@ on session end (next session / iRacing closes / worker.stop), in a process of it
   └─► generate_session_summary  ──► session_summary.txt, position_graph.png
   └─► generate_lap_analysis     ──► lap_analysis.png, lap_delta_analysis.png,
                                      mini_sectors.png, brake_throttle_variance.png
+
+on choosing a drive in the Analyse tab, in a process of its own (telemetry.drive):
+  └─► telemetry_detailed.csv or the .ibt file, read once ──► Drive (laps, curves, sectors, report)
+        └─► AnalyzeTab ──► the charts, built and drawn in helpings of 8 ms
 ```
+
+### Why nothing may stop the window
+
+The 60 Hz reader lives in the same process as the window, and Python lets only
+one of them work at a time. Whatever takes longer than about 50 ms therefore
+goes into a process of its own: importing recordings, the pictures of a finished
+session, and reading a drive for the Analyse tab, which takes 1 to 3 seconds.
+Drawing cannot leave the window's process. The canvas in `gui/chart_style.py`
+splits it: a chart is a generator that builds itself in parts, the canvas draws
+one element after the other, and after every 8 ms the window gets its turn. Until
+a picture is complete the old one stays, and a chart nobody sees is not drawn.
+The largest part that cannot be split is matplotlib working out the margins,
+20 to 25 ms.
 
 ## Limits
 

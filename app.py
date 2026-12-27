@@ -18,7 +18,7 @@ import os
 import sys
 
 from PySide6.QtWidgets import QApplication, QMainWindow, QTabWidget
-from PySide6.QtCore import Qt, QThread
+from PySide6.QtCore import Qt, QThread, QTimer
 
 import config
 from gui.style import apply_theme, Shell
@@ -47,7 +47,7 @@ class MainWindow(QMainWindow):
         self.analyze_tab = AnalyzeTab(RACE_LOGS_DIR)
         self.compare_tab = CompareTab(RACE_LOGS_DIR)
         self.garage_tab = GarageTab(RACE_LOGS_DIR)
-        self.strategy_tab = StrategyTab(offline=offline)
+        self.strategy_tab = StrategyTab(offline=offline, logs=RACE_LOGS_DIR)
         self.splits_tab = SplitsTab()
         if not offline:
             self.tabs.addTab(self.live_tab, "Live")
@@ -96,6 +96,7 @@ class MainWindow(QMainWindow):
             self.worker.stop()
         self.garage_tab.shutdown()
         self.splits_tab.shutdown()
+        self.analyze_tab.shutdown()
         if self.thread is None:
             super().closeEvent(event)
             return
@@ -114,6 +115,9 @@ def main():
     app = QApplication(sys.argv)
     win = MainWindow(offline="--offline" in sys.argv)
     win.show()
+    voice = win.strategy_tab.engineer.speaker
+    if voice.on:  # loading it holds up the recording for a moment: now, not in the middle of a race
+        QTimer.singleShot(0, voice.start)
     sys.exit(app.exec())
 
 

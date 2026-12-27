@@ -42,6 +42,14 @@ Stop now, next lap or the one after? For each choice the page shows the places
 you may come out in, who will be ahead of you and behind you, and how much fuel
 is left at the line. Below are the cars you may meet at the pit exit.
 
+If the race needs a stop, a race engineer talks to you, in German: which car
+holds you up and that you should stop after it, who has just gone into the pits,
+the last lap your fuel lasts for, and whether you come out into a gap. He counts
+in that the others have to stop as well, and promises a gap only with every car
+in sight. A record shows afterwards what he said and what became of it. He
+speaks with a voice of Windows, or with
+[one you recorded yourself](docs/how-it-works.md#command-line).
+
 So far it knows one combination: Monza with the Ferrari 296 GT3.
 
 ## After the race
@@ -50,9 +58,13 @@ So far it knows one combination: Monza with the Ferrari 296 GT3.
 
 ![All laps of a race on top of each other](docs/screenshots/analyze-tab.png)
 
-All laps of a drive on top of each other: speed, throttle, brake, gear,
-steering, and the time gained or lost against your best lap. Turn the mouse
-wheel or pick a braking zone, and a single corner fills the chart.
+After every drive the app says where the time is: the three corners that cost you
+the most per lap, and what you did differently there when you were fastest, for
+example braking 10 m later. One click shows the corner in the chart.
+
+There all laps lie on top of each other: speed, throttle, brake, gear, steering,
+and the time gained or lost against your best lap. Turn the mouse wheel or pick a
+braking zone, and a single corner fills the chart.
 
 <table>
   <tr>

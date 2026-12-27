@@ -93,6 +93,16 @@ def test_the_display_knows_what_the_tank_holds(worker):
     assert worker._display.engine.tank == pytest.approx(20.8)
 
 
+def test_what_the_engineer_says_is_kept_with_the_recording(worker, tmp_path):
+    worker._sync_display()
+    assert not hasattr(worker._display, 'log')  # no folder yet
+    race(worker, number=3)
+    worker._session_dir = str(tmp_path)
+    worker._sync_display()
+    assert worker._display.log == str(tmp_path / 'engineer_calls.jsonl')
+    assert worker.recorder.listeners == [worker._display.take]
+
+
 def test_unreadable_session_data_changes_nothing(worker):
     worker._sync_display()
     first = worker._display

@@ -10,8 +10,8 @@ import pytest
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 pytest.importorskip('PySide6')
 
-from PySide6.QtCore import QEventLoop, QObject, QPoint, QProcess, Qt, QTimer, Signal
-from PySide6.QtGui import QFontDatabase
+from PySide6.QtCore import QEvent, QEventLoop, QObject, QPoint, QPointF, QProcess, Qt, QTimer, Signal
+from PySide6.QtGui import QFontDatabase, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMainWindow, QTabWidget, QWidget
 
@@ -206,18 +206,24 @@ def test_filter_by_class_and_words(opened, tmp_path):
     assert len(rows(tab)) == 1 and tab.title.text().startswith('GT3')
 
 
-@pytest.mark.parametrize('drivers, text', [(0, '—'), (1, '1:40,000*'), (4, '1:41,500*'), (5, '1:42,000')])
-def test_few_drivers_are_marked_and_drawn(app, monkeypatch, drivers, text):
+@pytest.fixture
+def written(app, monkeypatch):
+    """All a chart writes. None of it may be wider than its place."""
     # The offscreen platform brings no fonts of its own.
     fonts = all(QFontDatabase.addApplicationFont(f'C:/Windows/Fonts/{name}.ttf') >= 0 for name in ('segoeui', 'seguisb'))
-    written = []
+    lines = []
 
     class Painter(splits_tab.QPainter):
         def drawText(self, box, flags, line):
-            written.append(line)
+            lines.append(line)
             assert not fonts or self.fontMetrics().horizontalAdvance(line) <= box.width(), line
             super().drawText(box, flags, line)
     monkeypatch.setattr(splits_tab, 'QPainter', Painter)
+    return lines
+
+
+@pytest.mark.parametrize('drivers, text', [(0, '—'), (1, '1:40,000*'), (4, '1:41,500*'), (5, '1:42,000')])
+def test_few_drivers_are_marked_and_drawn(written, drivers, text):
     field = [dict(id=i, ir=6000 if i < drivers else 1500, platz=9, quali=None, beste=100.0 + i % 5, pace=None)
              for i in range(drivers + 9)]
     levels = sz.stufen([field])
@@ -251,13 +257,14 @@ class Garage(QObject):
         self.db = connect(folder / 'catalogue.sqlite3')
         self.names = Names(self.db)
 
-    def drive(self, date, kind, *laps, car=163, track=525):
+    def drive(self, date, kind, *laps, car=163, track=525, warm=30):
         path = f'{date} {kind} {car} {track}'
         with self.db:
             self.db.execute("INSERT INTO files (path, stamp, kind, date, track, error) VALUES (?,'1','IBT',?,'ring','')",
                             (path, f'{date} 10-00-00'))
             self.db.execute("INSERT INTO own_laps VALUES (?,'1',?,?,?,?)",
                             (path, car, track, path, json.dumps([[0, kind, time, 1] for time in laps])))
+            self.db.execute("INSERT INTO own_heat VALUES (?,'1',?)", (path, json.dumps([warm] * len(laps))))
 
 
 @pytest.fixture
@@ -353,3 +360,163 @@ def test_new_own_times_wait_until_the_tab_is_open(opened, tmp_path, garage):
     assert tab.mine == {}
     tab.show()
     assert tab.overview.index(0, splits_tab.OWN).data() == '1:40,000'
+
+
+def test_the_way_there_takes_three_days(opened, tmp_path, garage):
+    ergebnis(tmp_path, 1, zeiten=FIVE, tag='2026-12-15', **OWN)
+    ergebnis(tmp_path, 2, strecke='Spa', nummern=(14, 163))
+    garage.drive('2026-12-17', 'race', 103.0, 103.5, 104.0)
+    garage.drive('2026-12-18', 'race', 102.0, 102.5, 103.0)
+    garage.drive('2026-12-19', 'race', 99.0, 99.0)  # two laps are no day on track
+    tab = opened(tmp_path, garage)
+    card = tab.development
+    assert card.isHidden()
+    garage.drive('2026-12-20', 'other', 101.4, 101.0, 101.8)
+    garage.index_ready.emit()
+    assert card.isVisible() and [d['date'][8:] for d in card.chart.days] == ['17', '18', '20']
+    # A typical Average takes 102 s, of the other levels there are no drivers.
+    assert (card.what.text(), card.headline.text(), card.more.text()) == (
+        'Beste Rennrunde je Fahrtag', 'Seit dem 17.12.26 2,0 s schneller', 'Niveau damals unter Average, zuletzt Average')
+    tab.kind.setCurrentIndex(2)
+    assert [d['zeit'] for d in card.chart.days] == [103.5, 102.5, 101.4]
+    assert card.headline.text() == 'Seit dem 17.12.26 2,1 s schneller' and card.more.isHidden()  # no pace of others
+    tab.kind.setCurrentIndex(0)  # only the training could stand in for a qualifying
+    assert card.isHidden()
+    tab.kind.setCurrentIndex(1)
+    tab.list.selectRow(1)
+    assert tab.title.text().startswith('GT3   /   Spa') and card.isHidden()
+    tab.list.selectRow(0)
+    assert card.isVisible()
+    tab.query.setText('nirgends')
+    assert card.isHidden()
+
+
+def test_a_way_of_nothing_but_training_is_called_that(opened, tmp_path, garage):
+    ergebnis(tmp_path, 1, zeiten=FIVE, tag='2026-12-15', **OWN)
+    for number in range(3):
+        garage.drive(f'2026-12-2{number}', 'other', 103.0, 102.0, 101.0)
+    tab = opened(tmp_path, garage)
+    assert tab.development.what.text() == 'Training je Fahrtag'
+    assert tab.development.headline.text() == 'Seit dem 20.12.26 gleich schnell'
+
+
+def drove(zeit, warm=25.0, date='2026-12-20', season='2027 S1', kind='race', foreign=False, levels=LEVELS):
+    return dict(date=date, season=season, kind=kind, n=9, zeit=zeit, warm=warm, foreign=foreign, levels=levels)
+
+
+@pytest.mark.parametrize('first, last, headline, more', [
+    (drove(106.0), drove(101.4), '4,6 s schneller', 'Niveau damals unter Anfänger, zuletzt Fortgeschritten'),
+    (drove(102.52), drove(102.48), 'gleich schnell', 'Niveau damals und zuletzt Average'),
+    (drove(102.5), drove(103.5), '1,0 s langsamer', 'Niveau damals Average, zuletzt Anfänger'),
+    # The heat of a track is not the driver's fault, nor is a cool one their merit.
+    (drove(102.5, 22.4), drove(103.5, 55.0), '1,0 s langsamer, aber auf heißerer Strecke',
+     'Niveau damals Average   ·   Strecke damals 22 °C, zuletzt 55 °C'),
+    (drove(103.5, 40.0), drove(102.5, 25.0), '1,0 s schneller',
+     'Niveau damals Anfänger, zuletzt Average   ·   Strecke damals 40 °C, zuletzt 25 °C'),
+    (drove(102.5, None), drove(103.5, 55.0), '1,0 s langsamer', 'Niveau damals Average, zuletzt Anfänger'),
+    # A season without results of others has no levels to reach.
+    (drove(103.5, foreign=True), drove(102.5), '1,0 s schneller', 'Niveau zuletzt Average'),
+    (drove(103.5, foreign=True), drove(102.5, foreign=True), '1,0 s schneller', ''),
+    (drove(103.5), drove(102.5, levels=[dict(zeit=None, n=0)] * 5), '1,0 s schneller', 'Niveau damals Anfänger')])
+def test_the_way_there_in_words(first, last, headline, more):
+    assert splits_tab.in_words([first, drove(90.0), last]) == (f'Seit dem 20.12.26 {headline}', more)
+
+
+def test_a_day_is_held_against_the_levels_of_its_season(monkeypatch):
+    monkeypatch.setattr(sz, 'MIN_FAHRER', 60)
+    season = lambda von, zeit, fahrer=99: dict(fahrer=fahrer, von=von, stufen=[dict(beste=dict(zeit=zeit, n=9))] * 5)
+    saisons = {sz.ALLE: season('2026-01-06', 1.0), '2027 S1': season('2026-12-15', 4.0),
+               '2026 S3': season('2026-07-01', 3.0, fahrer=20), '2026 S2': season('2026-04-07', 2.0)}
+    days = [dict(date=date, season=name) for date, name in (
+        ('2025-12-01', None), ('2026-04-20', '2026 S2'), ('2026-07-02', '2026 S3'), ('2026-11-02', '2026 S4'),
+        ('2026-12-20', '2027 S1'))]
+    assert [(d['levels'][0]['zeit'], d['foreign']) for d in splits_tab.compared(days, 'beste', saisons)] == [
+        (2.0, True), (2.0, False), (2.0, True), (4.0, True), (4.0, False)]
+
+
+def chart_of(days, width, kind='beste'):
+    chart = splits_tab.DayChart()
+    chart.resize(width, chart.heightForWidth(width))
+    chart.show_days(days, kind)
+    return chart
+
+
+@pytest.mark.parametrize('width', [380, 566, 1400])
+@pytest.mark.parametrize('seasons, each', [(1, 3), (3, 5), (12, 2), (2, 60)])
+def test_every_season_has_a_field_of_its_own(written, width, seasons, each):
+    names = [f'{2026 + number // 4} S{number % 4 + 1}' for number in range(seasons)]
+    days = [drove(100.0 + number % 3, date=f'{name[:4]}-{int(name[-1]) * 3:02}-{number % 28 + 1:02}', season=name)
+            for name in names for number in range(each)]
+    chart = chart_of(days, width)
+    fields = chart.fields()
+    assert [name for name, *_ in fields] == names and [day for _, days, *_ in fields for day in days] == chart.days
+    edges = [edge for *_, left, right in fields for edge in (left, right)]
+    assert edges == sorted(edges) and (edges[0], round(edges[-1])) == (chart.LEFT, width - chart.RIGHT)
+    for _, days, places, left, right in fields:
+        assert len(places) == each and [left, *places, right] == sorted([left, *places, right])
+    chart.grab()
+    assert [line for line in written if line[-2:-1] == 'S'][:seasons] in (names, [name[-2:] for name in names])
+
+
+def test_what_the_chart_of_the_way_there_says(written):
+    days = [drove(104.0, 41.0, '2026-04-30', '2026 S2', 'other', True), drove(102.5, 24.0, '2026-12-02', '2026 S4'),
+            drove(102.75, None, '2026-12-05', '2026 S4', 'other'), drove(101.5, 21.0, '2027-01-07', None)]
+    chart = chart_of(days, 566)
+    chart.grab()
+    for line in ('2026 S2', '2026 S4', '2027', '1:44,000', '1:41,500', '30', '2', '5', '7', 'Apr', 'Dez', 'Jan', '41°', '24°',
+                 '21°', 'Rennen', 'nur Training', 'typischer Fahrer', 'aus anderer Saison', 'Anfänger', 'Alien'):
+        assert line in written, line
+    # Two drivers are no typical Elite. Only the first time and the last are written out.
+    assert 'Elite' not in written and not {'1:42,500', '1:42,750'} & set(written)
+    written.clear()
+    chart.show_days([dict(day, kind='race', foreign=False, warm=None) for day in days], 'beste')
+    chart.grab()
+    assert not {'nur Training', 'aus anderer Saison', 'Strecke'} & set(written)
+
+
+def move(chart, x):
+    """Not by way of the platform, which gives the mouse to any window an earlier test has left on top."""
+    place = QPointF(x, 80)
+    QApplication.sendEvent(chart, QMouseEvent(QEvent.MouseMove, place, chart.mapToGlobal(place), Qt.NoButton,
+                                              Qt.NoButton, Qt.NoModifier))
+
+
+def test_the_mouse_tells_about_a_day(app):
+    chart = chart_of([drove(104.0, 41.0, '2026-04-30', '2026 S2', 'other', True), drove(102.5, 24.0), drove(101.5, None)],
+                     566, 'pace')
+    middle = chart.fields()[1][2][0]
+    move(chart, middle + 5)
+    assert chart.hasMouseTracking() and chart.hover == 1 and not chart.grab().isNull()
+    assert [chart.describe(number) for number in range(3)] == [
+        '30.04.26, Training, 9 Runden\n1:44,000  Median der Trainingsrunden\nNiveau Anfänger\n1,000 s bis Average\n'
+        'Stufen aus einer anderen Saison\nStrecke 41 °C',
+        '20.12.26, Rennen, 9 Runden\n1:42,500  Median der Rennrunden\nNiveau Average\n0,500 s bis Fortgeschritten\nStrecke 24 °C',
+        '20.12.26, Rennen, 9 Runden\n1:41,500  Median der Rennrunden\nNiveau Fortgeschritten\n1,500 s bis Alien']
+    move(chart, 5)  # beside the days
+    assert chart.hover is None
+    move(chart, middle)
+    assert chart.hover == 1
+    QApplication.sendEvent(chart, QEvent(QEvent.Leave))
+    assert chart.hover is None
+
+
+def test_names_move_apart_only_where_they_have_to():
+    assert splits_tab.apart([10, 40, 80], 15) == [10, 40, 80] and splits_tab.apart([], 15) == []
+    places = splits_tab.apart([10, 12, 13, 60], 15)
+    assert all(b - a >= 14.9 for a, b in zip(places, places[1:])) and places[3] == 60
+    assert sum(places[:3]) == pytest.approx(35)
+
+
+def test_a_wide_chart_is_higher_and_the_card_makes_room_for_it(opened, tmp_path, garage):
+    ergebnis(tmp_path, 1, zeiten=FIVE, **OWN)
+    for number in range(3):
+        garage.drive(f'2026-12-2{number}', 'race', 103.0, 102.0, 101.0)
+    tab = opened(tmp_path, garage)
+    heights = []
+    for width in (1300, 2400):
+        tab.resize(width, 1400)
+        QApplication.processEvents()
+        chart = tab.development.chart
+        assert chart.height() == chart.heightForWidth(chart.width())
+        heights.append(chart.height())
+    assert heights[0] < heights[1]

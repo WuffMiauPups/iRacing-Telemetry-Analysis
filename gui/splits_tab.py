@@ -8,10 +8,11 @@ of cells, so the list only works out the visible ones.
 import math
 import sys
 from datetime import date
+from itertools import groupby
 from pathlib import Path
 from statistics import median
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPointF, QProcess, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPointF, QProcess, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, QHBoxLayout, QHeaderView,
                                QLineEdit, QScrollArea, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate,
@@ -23,7 +24,7 @@ from gui.style import HOVER, dec, font, icon, picture, text
 from gui.track_outline import TrackOutline
 from telemetry import own_times
 from telemetry.names import short
-from telemetry.theme import INK, LEVELS as RAMP, LINE, MUTED, ON_YOU, PANEL, YOU, mix
+from telemetry.theme import FIELD, INK, LEVELS as RAMP, LINE, MUTED, ON_YOU, PANEL, YOU, mix
 
 NAMES = [name for name, _, _ in sz.STUFEN]
 RANGES = [f"{low}–{high - 1}" if low and high < 10**6 else f"ab {low}" if low else f"unter {high}"
@@ -34,10 +35,14 @@ METHOD = ("Typisch ist der Median der Fahrer einer Stufe, eingeteilt nach dem iR
           "eingeteilt nach dem iRating-Schnitt des Splits. Nur trockene Rennen, Zeiten über 107 % der schnellsten zählen "
           f"nicht. * unter {sz.MIN_ZEITEN} Fahrer, unsicher.\n"
           "Deine Zeiten kommen aus deinen iRacing-Aufzeichnungen und sind genauso gerechnet: je Quali und je Rennen eine "
-          "Zeit, im Schnitt heißt der Median davon. Runden mit Vorfall zählen nicht.")
+          "Zeit, im Schnitt heißt der Median davon. Runden mit Vorfall zählen nicht.\n"
+          f"Im Verlauf steht ein Punkt je Fahrtag mit mindestens {own_times.MIN_LAPS} trockenen Runden, bei einer Quali "
+          "genügt eine. An Tagen ohne Quali oder Rennen zählt das Training. Auf heißer Strecke sind alle langsamer.")
 SESSIONS = dict(quali=("Quali", "Qualis"), beste=("Rennen", "Rennen"), pace=("Rennen", "Rennen"))
 WHERE = dict(race="Rennen", quali="Quali", other="Training")
 OWN = 2  # the column with the driver's own time
+MIN_DAYS = 3  # so many days on track show a development
+HEAT = 10     # °C more on the track make a lap about one percent slower
 
 
 def count(n):
@@ -247,6 +252,20 @@ class Table(QTableView):
         self.setColumnWidth(1, max(120, room - group))
 
 
+def brushes(p):
+    """What the charts are painted with: a line of writing and a bar, y is the middle of both."""
+    def write(x, y, width, line, size=12, color=MUTED, bold=False, align=Qt.AlignLeft, figures=False):
+        p.setFont(font(size, QFont.DemiBold if bold else QFont.Normal, *([] if figures else ["Segoe UI"])))
+        p.setPen(QColor(color))
+        p.drawText(QRectF(x, y - 12, width, 24), align | Qt.AlignVCenter, line)
+
+    def bar(x, y, width, height, color, radius=0):
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(color))
+        p.drawRoundedRect(QRectF(x, y - height / 2, width, height), radius, radius)
+    return write, bar
+
+
 class LevelChart(QFrame):
     """One row per level on a common time axis: how the drivers spread, the top five of a split, and the driver."""
     LEFT, RIGHT, TOP, ROW, AXIS, LEGEND = 136, 118, 38, 47, 26, 34
@@ -268,16 +287,7 @@ class LevelChart(QFrame):
         values = [level[self.kind] for level in self.levels]
         with QPainter(self) as p:
             p.setRenderHint(QPainter.Antialiasing)
-
-            def write(x, y, width, line, size=12, color=MUTED, bold=False, align=Qt.AlignLeft, figures=False):
-                p.setFont(font(size, QFont.DemiBold if bold else QFont.Normal, *([] if figures else ["Segoe UI"])))
-                p.setPen(QColor(color))
-                p.drawText(QRectF(x, y - 12, width, 24), align | Qt.AlignVCenter, line)
-
-            def bar(x, y, width, height, color, radius=0):
-                p.setPen(Qt.NoPen)
-                p.setBrush(QColor(color))
-                p.drawRoundedRect(QRectF(x, y - height / 2, width, height), radius, radius)
+            write, bar = brushes(p)
 
             def median_mark(x, y):
                 bar(x - 3.5, y, 7, 24, PANEL)
@@ -384,6 +394,242 @@ class LevelChart(QFrame):
         return "\n".join(lines)
 
 
+def certain(values):
+    """Number and time of the levels that have enough drivers."""
+    return [(i, v["zeit"]) for i, v in enumerate(values) if v["n"] >= sz.MIN_ZEITEN]
+
+
+def compared(days, kind, saisons):
+    """The days with the levels of their season beside them. Where it has none, those of the nearest season stand in
+    and foreign is set: they give an idea, but the weather was another."""
+    usable = {s: d for s, d in saisons.items() if d["fahrer"] >= sz.MIN_FAHRER and s != sz.ALLE} or saisons
+    result = []
+    for day_ in days:
+        driven, season = date.fromisoformat(day_["date"]), day_["season"]
+        if season not in usable:
+            season = min(usable, key=lambda s: abs(driven - date.fromisoformat(usable[s]["von"])))
+        result.append(dict(day_, foreign=season != day_["season"], levels=[level[kind] for level in usable[season]["stufen"]]))
+    return result
+
+
+def in_words(days):
+    """What changed from the first day to the last: the headline, and what one has to know about it."""
+    first, last = days[0], days[-1]
+    gain = round(first["zeit"] - last["zeit"], 1)
+    hotter = last["warm"] - first["warm"] if None not in (first["warm"], last["warm"]) else 0
+    headline = f"Seit dem {day(first['date'])} " + (
+        f"{dec(abs(gain), '.1f')} s {'schneller' if gain > 0 else 'langsamer'}" if gain else "gleich schnell")
+    levels = [("damals", first), ("zuletzt", last)]
+    if gain < 0 and hotter >= HEAT:
+        headline += ", aber auf heißerer Strecke"
+        levels.pop()  # that time tells about the heat, not about the driver
+    named = []
+    for when, day_ in levels:
+        if certain(day_["levels"]) and not day_["foreign"]:
+            level = standing(day_["zeit"], day_["levels"])[0]
+            named.append((when, NAMES[level] if level is not None else f"unter {NAMES[certain(day_['levels'])[0][0]]}"))
+    more = []
+    if len({name for _, name in named}) < len(named):
+        more.append(f"Niveau damals und zuletzt {named[0][1]}")
+    elif named:
+        more.append("Niveau " + ", ".join(f"{when} {name}" for when, name in named))
+    if abs(hotter) >= HEAT:
+        more.append(f"Strecke damals {dec(first['warm'], '.0f')} °C, zuletzt {dec(last['warm'], '.0f')} °C")
+    return headline, "   ·   ".join(more)
+
+
+def apart(places, room):
+    """Move places on a line apart until each has room, all of them as little as possible."""
+    places = list(places)
+    for _ in range(100):
+        for i in range(len(places) - 1):
+            lack = max(0, room - (places[i + 1] - places[i])) / 2
+            places[i], places[i + 1] = places[i] - lack, places[i + 1] + lack
+    return places
+
+
+class DayChart(QWidget):
+    """A point per day on track. Every season has a field of its own, behind it the typical times of its levels."""
+    LEFT, RIGHT, TOP, PLOT, AXIS, LEGEND = 46, 104, 22, 146, 54, 24
+    INSET, GAP, PAD = 13, 8, 24  # beside the days of a season, between two seasons, above and below the times
+    MONTHS = "Jan Feb Mär Apr Mai Jun Jul Aug Sep Okt Nov Dez".split()
+    WORDS = dict(quali=("Quali", "beste Runde der Quali", "beste Runde im Training"),
+                 beste=("Rennen", "beste Runde im Rennen", "beste Runde im Training"),
+                 pace=("Rennen", "Median der Rennrunden", "Median der Trainingsrunden"))
+
+    def __init__(self):
+        super().__init__()
+        self.days, self.kind, self.hover = [], "beste", None
+        self.setMouseTracking(True)
+        self.setMinimumWidth(380)
+        policy = self.sizePolicy()
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+
+    def heightForWidth(self, width):
+        """A wide chart is higher too, or the way would look flat."""
+        return self.TOP + max(self.PLOT, min(2 * self.PLOT, round(.22 * width))) + self.AXIS + self.LEGEND
+
+    def sizeHint(self):
+        return QSize(560, self.heightForWidth(560))
+
+    def show_days(self, days, kind):
+        """days: at least two, as compared() has them."""
+        self.days, self.kind, self.hover = days, kind, None
+        self.update()
+
+    def fields(self):
+        """Per season its name, its days, where they stand, and the left and right edge of its field."""
+        # Before the first results and after the last ones the seasons have no name.
+        seasons = [(name, list(days)) for name, days in groupby(self.days, key=lambda d: d["season"] or d["date"][:4])]
+        room = self.width() - self.LEFT - self.RIGHT - self.GAP * (len(seasons) - 1)
+        inset = min(self.INSET, .2 * room / max(1, len(seasons)))
+        step, left, result = (room - 2 * inset * len(seasons)) / max(1, len(self.days)), self.LEFT, []
+        for name, days in seasons:
+            right = left + 2 * inset + step * len(days)
+            result.append((name, days, [left + inset + step * (i + .5) for i in range(len(days))], left, right))
+            left = right + self.GAP
+        return result
+
+    def paintEvent(self, event):
+        fields = self.fields()
+        if not fields:
+            return
+        points = [(d, x) for _, days, places, *_ in fields for d, x in zip(days, places)]
+        times = [t for d in self.days for t in (d["zeit"], *(t for _, t in certain(d["levels"])))]
+        low, high = min(times), max(times)
+        bottom = self.height() - self.AXIS - self.LEGEND
+        middle, scale = (self.TOP + bottom) / 2, (bottom - self.TOP - 2 * self.PAD) / max(.1, high - low)
+        at = lambda t: self.TOP + self.PAD + (high - t) * scale
+        quiet = [mix(color, FIELD, .7) for color in RAMP]
+        with QPainter(self) as p:
+            p.setRenderHint(QPainter.Antialiasing)
+            write, bar = brushes(p)
+
+            def line(color, width, *places, style=Qt.SolidLine):
+                p.setPen(QPen(QColor(color), width, style, Qt.FlatCap, Qt.RoundJoin))
+                p.setBrush(Qt.NoBrush)
+                p.drawPolyline([QPointF(*place) for place in places])
+
+            def dot(x, y, training):
+                bar(x - 7, y, 14, 14, FIELD, 7)
+                p.setPen(QPen(QColor(YOU), 2))
+                p.setBrush(QColor(FIELD if training else YOU))
+                p.drawEllipse(QPointF(x, y), 4, 4)
+
+            step = next((s for s in (.1, .2, .5, 1, 2, 5, 10, 20, 30, 60) if s * scale >= 30), 120)
+            for n in range(math.ceil((low - 12 / scale) / step), math.floor((high + 12 / scale) / step) + 1):
+                write(0, at(n * step), self.LEFT - 8, clock(n * step)[:-2 if step < 1 else -4], align=Qt.AlignRight)
+
+            for name, days, places, left, right in fields:
+                bar(left, middle, right - left, bottom - self.TOP, FIELD, 8)
+                if self.hover is not None and points[self.hover][0] in days:
+                    bar(points[self.hover][1] - 13, middle, 26, bottom - self.TOP, HOVER, 8)
+                write(left + 2, self.TOP - 11, 60, name if right - left > 48 else name[-2:])
+                for i, t in certain(days[0]["levels"]):
+                    line(quiet[i], 1.5, (left, at(t)), (right, at(t)), style=Qt.DashLine if days[0]["foreign"] else Qt.SolidLine)
+                line(mix(YOU, FIELD, .5), 2, *((x, at(d["zeit"])) for d, x in zip(days, places)))
+            for d, x in points:
+                dot(x, at(d["zeit"]), d["kind"] == "other")
+            for (d, x), (beside, _) in (points[:2], points[:-3:-1]):  # the two the headline is about
+                x, y = max(self.LEFT + 30, min(right - 30, x)), at(d["zeit"]) + (17 if beside["zeit"] > d["zeit"] else -17)
+                bar(x - 30, y, 60, 15, FIELD, 4)
+                write(x - 40, y, 80, clock(d["zeit"]), 13, INK, True, Qt.AlignHCenter, True)
+
+            # The names stand beside the lines of the last season.
+            names = sorted((at(t), i) for i, t in certain(self.days[-1]["levels"]))
+            for (y, i), beside in zip(names, apart([y for y, _ in names], 15)):
+                line(quiet[i], 1.5, (right, y), (right + 12, beside))
+                write(right + 17, beside, self.RIGHT - 17, NAMES[i])
+
+            coolest = min((d["warm"] for d in self.days if d["warm"] is not None), default=None)
+            if coolest is not None:
+                write(0, bottom + 42, self.LEFT, "Strecke")
+            free = math.inf
+            for d, x in reversed(points):  # the last day has its date in any case
+                if x + 9 <= free:
+                    free = x - 9
+                    write(x - 12, bottom + 12, 24, str(int(d["date"][8:])), align=Qt.AlignHCenter)
+                    if d["warm"] is not None:  # the hotter, the brighter
+                        write(x - 14, bottom + 42, 28, dec(d["warm"], ".0f") + "°", align=Qt.AlignHCenter,
+                              color=mix(INK, MUTED, min(1, (d["warm"] - coolest) / (2 * HEAT))))
+            free = 0
+            for _, days, places, *_ in fields:
+                for _, month in groupby(zip(days, places), key=lambda place: place[0]["date"][:7]):
+                    d, x = next(month)
+                    if x - 11 >= free:
+                        free = x + 11
+                        write(x - 14, bottom + 26, 28, self.MONTHS[int(d["date"][5:7]) - 1], align=Qt.AlignHCenter)
+
+            x, y = 0, self.height() - 11
+            kinds = {d["kind"] for d in self.days}
+            foreign = {d["foreign"] for d in self.days if certain(d["levels"])}
+            for wanted, draw, name in (
+                    (kinds - {"other"}, lambda: dot(x + 9, y, False), self.WORDS[self.kind][0]),
+                    ("other" in kinds, lambda: dot(x + 9, y, True), "nur Training"),
+                    (foreign, lambda: line(quiet[3], 1.5, (x, y), (x + 18, y)), "typischer Fahrer"),
+                    (True in foreign, lambda: line(quiet[3], 1.5, (x, y), (x + 18, y), style=Qt.DashLine), "aus anderer Saison")):
+                if wanted:
+                    draw()
+                    write(x + 25, y, 180, name)
+                    x += 25 + p.fontMetrics().horizontalAdvance(name) + 16
+
+    def mouseMoveEvent(self, event):
+        x = event.position().x()
+        places = [place for _, _, places, *_ in self.fields() for place in places]
+        day_ = min(range(len(places)), key=lambda i: abs(places[i] - x), default=None)
+        if not self.LEFT <= x <= self.width() - self.RIGHT:
+            day_ = None
+        if day_ != self.hover:
+            self.hover = day_
+            self.update()
+        if day_ is None:
+            QToolTip.hideText()
+        else:
+            QToolTip.showText(event.globalPosition().toPoint(), self.describe(day_), self)
+
+    def leaveEvent(self, event):
+        self.hover = None
+        self.update()
+
+    def describe(self, i):
+        d, words = self.days[i], self.WORDS[self.kind]
+        training = d["kind"] == "other"
+        return "\n".join(filter(None, [
+            f"{day(d['date'])}, {'Training' if training else words[0]}, {d['n']} Runde{'n' * (d['n'] != 1)}",
+            f"{clock(d['zeit'])}  {words[1 + training]}", verdict(d["zeit"], d["levels"]),
+            "Stufen aus einer anderen Saison" if d["foreign"] else "",
+            "" if d["warm"] is None else f"Strecke {dec(d['warm'], '.0f')} °C"]))
+
+
+class Development(QFrame):
+    """How the driver's time on a combination went from day to day: in a sentence, and as a chart below."""
+    def __init__(self):
+        super().__init__(objectName="card")
+        column = QVBoxLayout(self)
+        column.setContentsMargins(18, 14, 18, 8)
+        column.setSpacing(2)
+        self.what, self.headline, self.more = text("", "kicker"), text("", "heading"), text("", "muted")
+        self.chart = DayChart()
+        for part in (self.what, self.headline, self.more):
+            part.setWordWrap(True)
+            column.addWidget(part)
+        column.addSpacing(6)
+        column.addWidget(self.chart)
+
+    def show_days(self, days, kind, saisons):
+        """days: as own_times.days() has them. Too few of them show nothing."""
+        self.setVisible(len(days) >= MIN_DAYS)
+        if len(days) >= MIN_DAYS:
+            days = compared(days, kind, saisons)
+            headline, more = in_words(days)
+            self.what.setText(("Training" if {d["kind"] for d in days} == {"other"} else dict(sz.ARTEN)[kind]) + " je Fahrtag")
+            self.headline.setText(headline)
+            self.more.setText(more)
+            self.more.setVisible(bool(more))
+            self.chart.show_days(days, kind)
+
+
 class OwnTimes(QFrame):
     """The driver's three times for one combination: the fastest lap, the usual qualifying and the usual race pace."""
     TITLES = ("Beste Runde", "Quali im Schnitt", "Renn-Pace im Schnitt")
@@ -427,7 +673,8 @@ class SplitsTab(QWidget):
         self.folder = Path(folder)
         self.data, self.order = {}, []
         self.garage, self.stale = None, False
-        self.mine, self.shapes = {}, {}  # per combination: the driver's times {season: times}, the track's full name
+        # Per combination: the driver's times {season: times}, their sessions, and the track's full name.
+        self.mine, self.drives, self.shapes = {}, {}, {}
         self.current = self.season = None  # combination in the detail view, and its season if picked there
         self.process = self.seen = None
         self.loaded = False
@@ -546,6 +793,8 @@ class SplitsTab(QWidget):
         work.addWidget(self.own)
         self.chart = LevelChart()
         work.addWidget(self.chart)
+        self.development = Development()
+        work.addWidget(self.development)
         self.numbers = table(["Stufe", "Quali", "Beste\nRunde", "Renn-\nPace", "Top 5\nQuali", "Top 5\nRunde",
                               "Top 5\nPace", "Fahrer", "Splits"])
         work.addWidget(self.numbers)
@@ -670,7 +919,7 @@ class SplitsTab(QWidget):
 
     def read_own(self):
         """The driver's times per combination and season. Results and recordings go by the sim's numbers."""
-        self.mine, self.shapes, self.stale = {}, {}, False
+        self.mine, self.drives, self.shapes, self.stale = {}, {}, {}, False
         if self.garage is None:
             return
         tracks, cars, starts = sz.nummern(self.folder)
@@ -689,6 +938,7 @@ class SplitsTab(QWidget):
                 self.shapes[kombi] = self.garage.names.full(known[tracks[kombi[1:]]])
             own = [session for car in classes[kombi[0]] for session in driven.get((car, tracks.get(kombi[1:])), ())]
             if own:
+                self.drives[kombi] = own
                 self.mine[kombi] = {season: own_times.times([s for s in own if season in (sz.ALLE, s["season"])])
                                     for season in {sz.ALLE} | {s["season"] for s in own} - {None}}
 
@@ -808,6 +1058,7 @@ class SplitsTab(QWidget):
         for part in (self.about, self.own, self.chart, self.numbers, self.seasons, self.method):
             part.setVisible(kombi is not None)
         if kombi is None:
+            self.development.hide()
             self.title.setText("Keine Kombination gefunden" if self.data else "")
             return
         saisons, choice = self.data[kombi], self.choice()
@@ -828,6 +1079,7 @@ class SplitsTab(QWidget):
             *([f"{d['nass']} weitere wegen nasser Strecke weggelassen"] if d["nass"] else [])]))
         self.chart.show_levels(d["stufen"], choice[0], [pick(level, *choice) for level in d["stufen"]],
                                self.own_time(kombi, season, choice[0]))
+        self.development.show_days(own_times.days(self.drives.get(kombi, []), choice[0]), choice[0], saisons)
 
         rows = [[name, *(shown(level[key]) for key, _ in sz.ARTEN), *(clock(level[key]["top5"]) for key, _ in sz.ARTEN),
                  count(level["fahrer"]), count(level["splits"])] for name, level in zip(NAMES, d["stufen"])]

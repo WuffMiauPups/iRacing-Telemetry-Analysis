@@ -39,6 +39,9 @@ dist/
 # Project-specific: live session output stays out of git
 race_logs/
 
+# Recorded voices of the race engineer are private
+voices/
+
 # Claude Code worktrees
 .claude/
 
@@ -57,3 +60,10 @@ debug_telemetry.log
 # NOTE: track_db/*.json IS tracked on purpose. The JSONs are small
 # per-track layouts; committing them means other users don't have to
 # drive a mapping lap on every circuit.
+
+# Member results and full lap charts are local only
+/eventresults/*.json
+/eventresults/*.part
+/eventresults/laps/
+/eventresults/_sync/
+/eventresults/.sync.lock

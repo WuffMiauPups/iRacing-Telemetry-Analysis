@@ -84,6 +84,37 @@ def test_driver_thread_and_overshoot(monkeypatch):
     assert not live.thread.is_alive()
 
 
+def test_what_the_engineer_says_goes_into_the_record_and_to_the_page(monkeypatch, tmp_path):
+    model = engine(monkeypatch)
+    said = [dict(kind='box',lap=11,text='Box, Box. Du kommst wahrscheinlich frei raus. Überhol nicht.')]
+    monkeypatch.setattr('engineer.strategy.calls.Engineer.feed',lambda self,d,row,frame,rel: said if frame['tick']==60 else [])
+    class Layout(dict):
+        def value(self,data,key):
+            return data[key]
+    live = driver.LiveDriver(model,1)
+    live.log = str(tmp_path/'calls.jsonl')
+    try:
+        now = time.time()
+        for tick in (30,60,90):
+            data = dict(row(tick,.8+tick/1e4),CarIdxPosition=[8,7],CarIdxLastLapTime=[108,108])
+            live.take(SimpleNamespace(data=data,layout=Layout(data),time=now))
+        for _ in range(200):
+            if live.latest and live.latest[1].get('tick')==90:
+                break
+            time.sleep(.005)
+        frame = live.current()
+        # Said in a frame that is long gone, and still there.
+        assert frame['tick']==90 and frame['calls']==(dict(said[0],at=now),) and frame['race']==live.race
+        json.dumps(frame,allow_nan=False)
+        lines = (tmp_path/'calls.jsonl').read_text(encoding='utf8').splitlines()
+        assert [json.loads(line) for line in lines]==[dict(said[0],at=now)] and 'Überhol' in lines[0]
+        live.log = str(tmp_path/'gone'/'calls.jsonl')  # cannot be written: the race goes on without the record
+        live.note(dict(said[0],at=now))
+        assert live.log is None and len(live.calls)==2
+    finally:
+        live.close()
+
+
 YELLOW, WAVING, CAUTION, CAUTION_WAVING, REPAIR = 0x8, 0x100, 0x4000, 0x8000, 0x100000
 BLACK, DISQUALIFY, FURLED = 0x10000, 0x20000, 0x80000
 

@@ -10,6 +10,7 @@ import time
 import numpy as np
 
 from engineer.strategy.advice import ALL_TYRES
+from engineer.strategy.calls import Engineer
 from engineer.strategy.field import Field
 from engineer.strategy.fuel import TYRE_TIME
 from engineer.strategy.monza_window import Entries, project
@@ -25,6 +26,8 @@ ROOT = Path(__file__).resolve().parents[2] / 'AI_Development'
 REPLAY = ROOT/'LS07'/'Monza.json'
 CHANNELS = (*FIELDS,*OPTIONAL,'Lap','FuelLevel','SessionTimeRemain','PitSvFuel','PitSvFlags',
             'CarIdxClassPosition','OnPitRoad','LapDistPct','IsOnTrack','PitRepairLeft','PitOptRepairLeft')
+LAPS = 'SessionLapsRemainEx'  # laps left in a race over a number of laps ...
+NO_LIMIT = 32767              # ... and what it says in one over time
 CAUTION = 0x4000 | 0x8000  # irsdk_Flags: caution, caution waving; the rest of YELLOW is local
 REPAIR = 0x100000          # irsdk_Flags: the car has to be repaired
 BLACK = 0x10000            # irsdk_Flags: a penalty to serve; no channel tells which or how long
@@ -59,6 +62,7 @@ class Driver:
         self.field = Field(self.hz)
         self.entries = Entries()
         self.relative = Relative(self.hz)
+        self.engineer = Engineer(self.ref,self.name)
         self.uses = deque(maxlen=3)
         self.since = None  # place and litres at the start or after the last fuel went in
         self.line = self.last = self.issued = self.plan_key = None
@@ -69,6 +73,9 @@ class Driver:
         self.void = None  # why there is no forecast for this stop
         self.measured = {}
         self.clock = None  # seconds left, None until it runs: it can read -1 before that as well as after
+        self.limit = None  # laps left for the first car, None in a race over time
+        self.added = 0.    # litres chosen for the next stop
+        self.use = None
         self.tyres = None  # seconds for four new tyres, None if none are in the plans
         self.white = False
         self.over = False  # whether no stop to come has a lap behind it
@@ -96,6 +103,14 @@ class Driver:
         self.bad |= bool(yellow or row['OnPitRoad'] or not row['IsOnTrack'])
         self.last = tick,x,fuel
         return sum(a*b for a,b in zip(self.uses,(1,2,3)))/6 if len(self.uses)==3 else None
+
+    def used(self):
+        """Litres a lap. Before three laps are measured what one took so far, 0 as long as that is less than half a lap."""
+        if self.use is not None or None in (self.since,self.last[2]):
+            return self.use or 0.
+        start,litres = self.since
+        way = float(self.field.traffic.progress[self.field.traffic.own])-start
+        return (litres-self.last[2])/way if way>.5 else 0.
 
     def ends(self,lap):
         """Whether the race is over for the own car at the end of this lap.
@@ -130,13 +145,8 @@ class Driver:
         t,level = self.field.traffic,self.last[2]
         if None in (self.tank,level,self.since):
             return added
-        place = float(t.progress[t.own])
-        way = next_at(t,t.own,self.ref['entry'])+laps-place
-        use = self.use
-        if use is None:  # three laps are not measured yet: what a lap took so far
-            start,litres = self.since
-            use = (litres-level)/(place-start) if place-start>.5 else 0.
-        return min(added,self.tank-level+use*way)
+        way = next_at(t,t.own,self.ref['entry'])+laps-float(t.progress[t.own])
+        return min(added,self.tank-level+self.used()*way)
 
     def build(self,added):
         ref = self.ref
@@ -205,6 +215,9 @@ class Driver:
         service = int(row['PitSvFlags'])
         if not service & 16:
             added = 0.
+        self.added = added or 0.
+        limit = int(row.get(LAPS,NO_LIMIT))
+        self.limit = limit if 0<=limit<NO_LIMIT else None
         wheels = service & ALL_TYRES
         self.tyres = TYRE_TIME.get(self.ref['car']) if wheels==ALL_TYRES else None
         remaining = float(row['SessionTimeRemain'])
@@ -285,11 +298,19 @@ class Driver:
         review = dict(plan=self.stop['plan'],actual=dict(self.measured),repair=self.repair,yellow=self.slow) if self.stop and not plans else None
         status = (penalty if state=='finish' and penalty else self.void if state=='pit' and not review and self.void else
                   'over' if state=='running' and self.over else state)
-        return dict(status=status,review=review,tick=tick,lap=int(row['Lap']),share=num(x),pos=int(row['CarIdxClassPosition'][own]),
+        frame = dict(status=status,review=review,tick=tick,lap=int(row['Lap']),share=num(x),pos=int(row['CarIdxClassPosition'][own]),
                     own=self.name(own),remaining=num(row['SessionTimeRemain']),fuel=fuel,
                     added=added,tyres=self.tyres,use=num(use) if use else None,front=neighbor('ahead'),back=neighbor('behind'),
                     beside_front=beside('ahead'),beside_back=beside('behind'),yellow=bool(flags & YELLOW),
                     missing=len(known-{own}),plans=plans,issued=self.issued)
+        try:
+            calls = self.engineer.feed(self,row,frame,rel)
+        except Exception as exc:  # the display goes on without him
+            calls = None
+            if self.engineer.error is None:
+                self.engineer.error = f'{type(exc).__name__}: {exc}'
+                print('[engineer] '+self.engineer.error)
+        return dict(frame,calls=calls) if calls else frame
 
 
 class LiveDriver:
@@ -299,6 +320,9 @@ class LiveDriver:
         self.session = session
         self.queue = queue.Queue(120)
         self.latest = None
+        self.race = time.time()  # tells one race from the next
+        self.calls = []          # what the race engineer has said so far, and what became of it
+        self.log = None          # the file it is written to
         self.done = threading.Event()
         self.thread = threading.Thread(target=self.run, name='DriverDisplay',daemon=True)
         self.thread.start()
@@ -320,16 +344,28 @@ class LiveDriver:
                 if any(k not in tick.layout for k in CHANNELS):
                     self.latest = tick.time,empty('missing')
                     continue
-                row = {k:tick.layout.value(tick.data,k) for k in CHANNELS}
+                row = {k:tick.layout.value(tick.data,k) for k in (*CHANNELS,LAPS) if k in tick.layout}
                 if row['SessionNum']!=self.session:
                     self.latest = None
                     continue
                 frame = self.engine.feed(row)
                 if frame is not None:
+                    for call in frame.pop('calls',()):
+                        self.note(dict(call,at=tick.time))
                     self.latest = tick.time,frame
             except Exception:
                 self.latest = tick.time,empty('missing')
                 self.engine.key = None
+
+    def note(self,call):
+        self.calls.append(call)
+        if self.log:
+            try:
+                with open(self.log,'a',encoding='utf8') as file:
+                    file.write(json.dumps(call,ensure_ascii=False)+'\n')
+            except OSError as exc:
+                self.log = None
+                print(f'[engineer] no record of the calls: {exc}')
 
     def current(self):
         item = self.latest
@@ -338,7 +374,7 @@ class LiveDriver:
         stamp,frame = item
         age = time.time()-stamp
         plan_age = (frame['tick']-frame['issued'])/60 if frame.get('issued') is not None else 0
-        return dict(frame,stamp=stamp) if 0<=age and age+plan_age<=LIMIT else empty('stale')
+        return dict(frame,stamp=stamp,race=self.race,calls=tuple(self.calls)) if 0<=age and age+plan_age<=LIMIT else empty('stale')
 
     def close(self):
         self.done.set()

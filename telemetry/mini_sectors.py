@@ -7,7 +7,6 @@
 import os
 import numpy as np
 
-from telemetry import theme
 from telemetry.lap_data import LINE_PCT
 
 
@@ -246,6 +245,15 @@ def lap_time_curve(lap_ticks, lap_time=None):
     return pcts, seconds
 
 
+def position_times(lap_ticks, lap_time, grid_pct):
+    """The lap clock at these places in % of the lap, NaN where it was not
+    measured. None for a lap that is not anchored at the line."""
+    pct, seconds = lap_time_curve(lap_ticks, lap_time)
+    if pct is None or (pct[0] > 0 and pct[-1] < 1):
+        return None
+    return np.interp(grid_pct / 100., pct, seconds, left=np.nan, right=np.nan)
+
+
 def compute_theoretical_best(laps_sectors):
     """Sum of fastest sector time across all laps, per mini-sector.
 
@@ -267,21 +275,14 @@ def compute_theoretical_best(laps_sectors):
     return sum(best_times), donors
 
 
-def build_sector_figure(laps_sectors, lap_times, best_lap,
-                         theoretical_best_total, donor_laps, labels, figure=None):
-    """Render the mini-sector heatmap onto a matplotlib Figure.
+def sector_chart(figure, laps_sectors, lap_times, best_lap,
+                 theoretical_best_total, donor_laps, labels):
+    """Build the mini-sector heatmap on a matplotlib Figure.
 
-    `labels` holds the name of every lap (see lap_data.lap_labels). If
-    `figure` is provided, draws into it (for Qt embedding); otherwise creates
-    a new Figure sized to the lap count (for PNG export). Uses the OO API so
-    it works with any backend.
-
-    Returns the Figure, or None if laps_sectors is empty.
+    `labels` holds the name of every lap (see lap_data.lap_labels). A generator:
+    between two of its parts the window can do something else.
     """
-    from matplotlib.figure import Figure
-
-    if not laps_sectors:
-        return None
+    from telemetry import theme  # needs matplotlib, see telemetry.drive
 
     lap_nums = sorted(laps_sectors.keys())
     n_laps = len(lap_nums)
@@ -301,30 +302,30 @@ def build_sector_figure(laps_sectors, lap_times, best_lap,
             if t is not None and sector_best[c] is not None:
                 matrix[r, c] = t - sector_best[c]
 
-    if figure is None:
-        figure = Figure(figsize=(18, max(4, 0.3 * n_laps + 2)))
-    else:
-        figure.clear()
-    theme.figure(figure)
+    theme.empty(figure)
     ax = theme.axes(figure.add_subplot(111), grid=None)
-
+    yield
     vmax = np.nanpercentile(matrix, 95) if np.any(~np.isnan(matrix)) else 1.0
     im = ax.imshow(np.ma.masked_invalid(matrix), aspect='auto', cmap=theme.heat(),
                    vmin=0, vmax=max(vmax, 0.1), interpolation='nearest')
+    yield
     # Gaps between the cells, wider ones between the three main sectors.
     for edge in range(1, N_MINI_SECTORS):
         ax.axvline(edge - .5, color=theme.PANEL, linewidth=7 if edge % MINI_PER_MAIN == 0 else 1.5)
     for edge in range(1, n_laps):
         ax.axhline(edge - .5, color=theme.PANEL, linewidth=1.5)
+    yield
 
     # Under each sector the lap that was fastest there.
     ax.set_xticks(range(N_MINI_SECTORS), [
         f'{i+1}' + (f'\n{labels[d]}' if d is not None else '')
         for i, d in enumerate(donor_laps or [None] * N_MINI_SECTORS)])
+    yield
     ax.set_yticks(range(n_laps))
     ax.set_yticklabels([theme.lap(labels[ln], lap_times.get(ln)) for ln in lap_nums])
     for tick, ln in zip(ax.get_yticklabels(), lap_nums):
         tick.set_color(theme.YOU if ln == best_lap else theme.TEXT)
+    yield
     for part in range(N_MINI_SECTORS // MINI_PER_MAIN):
         ax.text((part + .5) * MINI_PER_MAIN - .5, 1.01, f'Sektor {part + 1}', transform=ax.get_xaxis_transform(),
                 color=theme.TEXT, ha='center', va='bottom', fontsize=9.5)
@@ -333,21 +334,23 @@ def build_sector_figure(laps_sectors, lap_times, best_lap,
         title += f'      Theoretische Bestzeit {theme.clock(theoretical_best_total)}'
     theme.title(ax, title, pad=24)
     ax.set_xlabel('Abschnitt und die Runde, die dort am schnellsten war')
+    yield
 
     scale = theme.axes(figure.colorbar(im, ax=ax, pad=.015, fraction=.02).ax, grid=None)
     scale.yaxis.set_major_formatter(lambda x, _: f'{x:.2f}'.replace('.', ','))
-
-    figure.tight_layout()
-    return figure
+    figure.set_layout_engine('tight')
 
 
 def render_sector_plot(session_dir, laps_sectors, lap_times, best_lap,
                         theoretical_best_total, donor_laps, labels):
-    """Write mini_sectors.png to disk. Thin wrapper over build_sector_figure."""
-    fig = build_sector_figure(laps_sectors, lap_times, best_lap,
-                               theoretical_best_total, donor_laps, labels)
-    if fig is None:
+    """Write mini_sectors.png to disk, as high as it has laps."""
+    from matplotlib.figure import Figure
+    if not laps_sectors:
         return None
+    fig = Figure(figsize=(18, max(4, 0.3 * len(laps_sectors) + 2)))
+    for _ in sector_chart(fig, laps_sectors, lap_times, best_lap,
+                          theoretical_best_total, donor_laps, labels):
+        pass
     out_path = os.path.join(session_dir, 'mini_sectors.png')
     fig.savefig(out_path, dpi=150, facecolor=fig.get_facecolor(),
                  edgecolor='none', bbox_inches='tight')
