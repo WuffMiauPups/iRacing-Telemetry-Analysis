@@ -1,9 +1,10 @@
-"""One drive, read and worked out for the page Analyse.
+"""One drive, read and worked out for the pages Analyse and Vergleich.
 
     python -m telemetry.drive
 
 with the job as JSON on stdin: {"folder": ...} for one of the app's own recordings, {"path", "stamp", "laps"} from
-garage.detail() for an iRacing file. It writes the pickled Drive to stdout, or why there is none to stderr.
+garage.detail() for an iRacing file, {"compare": folder} for the page Vergleich. It writes the pickled Drive to stdout,
+for the page Vergleich a CompareSession, or why there is none to stderr.
 
 In a process of its own because it takes seconds. A thread would keep the interpreter meanwhile, and the window and the
 60 Hz reader would wait with it. The process has to start fast: nothing here may import matplotlib, Qt or irsdk.
@@ -20,7 +21,7 @@ from telemetry.lap_data import (CHANNELS, drop_fragments, filter_laps, find_best
                                 resample_lap)
 from telemetry.mini_sectors import compute_lap_sectors, compute_theoretical_best, position_times
 from telemetry.race_report import Report, measure, report
-from telemetry.session_compare import _resolve_session_type
+from telemetry.session_compare import _resolve_session_type, load_compare_session
 from telemetry.variance_analysis import (cluster_events_across_laps, detect_brake_points, detect_brake_zones,
                                          detect_steering_events, detect_throttle_releases)
 
@@ -50,10 +51,7 @@ class Drive(NamedTuple):
 
 def own(folder):
     """The Drive of one of the app's own recordings."""
-    try:
-        laps, meta, bounds, times = load_session(folder)
-    except FileNotFoundError:
-        raise ValueError("Keine Telemetrie gefunden") from None
+    laps, meta, bounds, times = load_session(folder)
     laps = drop_fragments(laps, meta)
     session = _resolve_session_type(folder)
     _, reasons = filter_laps(laps, meta, bounds, session)
@@ -111,10 +109,15 @@ def main():
     sys.stderr.reconfigure(encoding="utf-8")
     job = json.load(sys.stdin)
     try:
-        drive = own(job["folder"]) if "folder" in job else iracing(job)
+        if "compare" in job:
+            result = load_compare_session(job["compare"])
+        else:
+            result = own(job["folder"]) if "folder" in job else iracing(job)
+    except FileNotFoundError:
+        sys.exit("Keine Telemetrie gefunden")
     except Exception as e:
         sys.exit(str(e))
-    pickle.dump(drive, sys.stdout.buffer, pickle.HIGHEST_PROTOCOL)
+    pickle.dump(result, sys.stdout.buffer, pickle.HIGHEST_PROTOCOL)
 
 
 if __name__ == "__main__":

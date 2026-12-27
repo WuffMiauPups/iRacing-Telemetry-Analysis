@@ -1,8 +1,9 @@
 """Pure data layer for the Compare tab.
 
 Loads a session folder (`race_logs/<date>_<track>_<type>/`) into a
-`CompareSession` dataclass: filtered lap ticks, per-lap times, 21-mini-sector
-times, best lap, theoretical best. Has no PySide6 / matplotlib imports —
+`CompareSession` dataclass: curves and clock of every lap that counts, per-lap
+times, 21-mini-sector times, best lap, theoretical best. That takes seconds, so
+the app has `telemetry.drive` do it. Has no PySide6 / matplotlib imports —
 GUI wiring lives in `gui/compare_tab.py` and `gui/compare_plot_widget.py`.
 
 Same-track compatibility is the only hard gate for v1: cross-track overlays
@@ -14,15 +15,24 @@ import os
 from dataclasses import dataclass, field
 from typing import Optional
 
+import numpy as np
+
 from telemetry.lap_data import (
-    load_with_metadata, drop_fragments, filter_laps, get_lap_times, lap_labels,
+    CHANNELS, drop_fragments, filter_laps, lap_labels, load_session,
+    resample_lap,
 )
 from telemetry.mini_sectors import (
-    compute_lap_sectors, compute_theoretical_best, N_MINI_SECTORS,
-    MINI_PER_MAIN,
+    compute_lap_sectors, compute_theoretical_best, position_times,
+    N_MINI_SECTORS, MINI_PER_MAIN,
 )
 from telemetry.session_meta import load_session_meta
 from telemetry.session_history import _folder_track_name
+
+# Channels to overlay, in plot order. We deliberately drop
+# `LapDeltaToBestLap` because the page has an A-vs-B delta panel of its own.
+COMPARE_CHANNELS = [c for c in CHANNELS if c[0] != 'LapDeltaToBestLap']
+# Where the clocks of two laps are compared, in % of the lap.
+PLACES = np.linspace(0, 100, 2001)
 
 
 @dataclass
@@ -33,7 +43,8 @@ class CompareSession:
     track_name: Optional[str]
     session_type: Optional[str]
     car_name: Optional[str]
-    laps: dict = field(default_factory=dict)                # {lap_num: ticks}
+    curves: dict = field(default_factory=dict)              # {channel: {lap_num: what resample_lap() gives}}
+    clocks: dict = field(default_factory=dict)              # {lap_num: what position_times() gives at PLACES}
     labels: dict = field(default_factory=dict)              # {lap_num: name to show}
     lap_times: dict = field(default_factory=dict)           # {lap_num: seconds}
     lap_sectors: dict = field(default_factory=dict)         # {lap_num: [21 × float|None]}
@@ -67,16 +78,15 @@ def _derive_label(session_dir, meta):
     return '  '.join(parts) if parts else folder
 
 
-def load_compare_session(session_dir) -> Optional[CompareSession]:
-    """Load a session directory into a CompareSession.
+def load_compare_session(session_dir) -> CompareSession:
+    """Load a session directory into a CompareSession. It has no laps if none
+    counts.
 
-    Returns None if there's no telemetry CSV or no valid laps after filtering.
     Any exception raised by the underlying loaders propagates so the GUI can
-    report it to the user instead of silently getting an empty tab.
+    report it to the user instead of silently getting an empty tab:
+    FileNotFoundError if there's no telemetry CSV.
     """
-    csv_path = os.path.join(session_dir, 'telemetry_detailed.csv')
-    if not os.path.exists(csv_path):
-        return None
+    laps, lap_meta, race_bounds, lap_times = load_session(session_dir)
 
     meta = load_session_meta(session_dir) or {}
     track_key = meta.get('track_key')
@@ -86,13 +96,10 @@ def load_compare_session(session_dir) -> Optional[CompareSession]:
     car_name = meta.get('car_name')
     label = _derive_label(session_dir, meta)
 
-    laps, lap_meta, race_bounds = load_with_metadata(csv_path)
     # Mirror AnalyzeTab: drop trivially-short laps before applying the
     # pit/green-checkered filter.
     sized = drop_fragments(laps, lap_meta)
     kept, _reasons = filter_laps(sized, lap_meta, race_bounds, session_type)
-
-    lap_times = get_lap_times(session_dir)
 
     lap_sectors = {ln: compute_lap_sectors(kept[ln], lap_time=lap_times.get(ln))
                    for ln in kept}
@@ -129,7 +136,9 @@ def load_compare_session(session_dir) -> Optional[CompareSession]:
         track_name=track_name,
         session_type=session_type,
         car_name=car_name,
-        laps=kept,
+        curves={channel: {ln: resample_lap(ticks, channel) for ln, ticks in kept.items()}
+                for channel, *_ in COMPARE_CHANNELS},
+        clocks={ln: position_times(ticks, lap_times.get(ln), PLACES) for ln, ticks in kept.items()},
         labels=lap_labels(sized, lap_meta),
         lap_times={ln: lap_times.get(ln) for ln in kept},
         lap_sectors=lap_sectors,

@@ -8,11 +8,17 @@ import sys
 import tempfile
 import unittest
 
+import numpy as np
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+from telemetry.lap_data import get_lap_times, load_with_metadata, resample_lap
+from telemetry.mini_sectors import position_times
 from telemetry.session_compare import (
+    COMPARE_CHANNELS,
+    PLACES,
     CompareSession,
     build_sector_comparison,
     load_compare_session,
@@ -143,14 +149,31 @@ class TestLoadCompareSession(unittest.TestCase):
                 {1: 120.0, 2: 118.0, 3: 119.0})
             s = load_compare_session(sd)
             self.assertIsNotNone(s.best_lap)
-            self.assertIn(s.best_lap, s.laps,
-                          "best_lap must be a key in laps (off-by-one regression)")
+            for laps in (s.valid_laps, s.lap_times, s.clocks, *s.curves.values()):
+                self.assertIn(s.best_lap, laps,
+                              "best_lap must be a key in laps (off-by-one regression)")
 
-    def test_returns_none_without_csv(self):
+    def test_curves_and_clocks_are_those_of_the_ticks(self):
+        with tempfile.TemporaryDirectory() as td:
+            sd = _build_session_dir(
+                td, '2026-04-23_14-00_Spa_Practice',
+                {1: 120.0, 2: 118.0, 3: 119.0})
+            s = load_compare_session(sd)
+            laps, _, _ = load_with_metadata(os.path.join(sd, 'telemetry_detailed.csv'))
+            times = get_lap_times(sd)
+            self.assertEqual(sorted(s.clocks), [1, 2])
+            self.assertEqual(list(s.curves), [channel for channel, *_ in COMPARE_CHANNELS])
+            for lap in s.valid_laps:
+                np.testing.assert_array_equal(s.clocks[lap], position_times(laps[lap], times[lap], PLACES))
+                for channel, curves in s.curves.items():
+                    np.testing.assert_array_equal(curves[lap], resample_lap(laps[lap], channel))
+
+    def test_says_when_there_is_no_csv(self):
         with tempfile.TemporaryDirectory() as td:
             sd = os.path.join(td, 'empty_session')
             os.makedirs(sd)
-            self.assertIsNone(load_compare_session(sd))
+            with self.assertRaises(FileNotFoundError):
+                load_compare_session(sd)
 
 
 class TestSessionsAreCompatible(unittest.TestCase):
