@@ -274,7 +274,7 @@ def test_app_shows_the_sims_lap_numbers(app, tmp_path, monkeypatch):
     analysis = AnalyzeTab(tmp_path)
     for session, expected in (folder, NUMBERS), (before, [f'R{i}' for i in range(7)]):
         analysis._load_session(session)
-        wait(lambda: analysis.reader is None)
+        wait(lambda: analysis.reader.process is None)
         analysis.plot.canvas.draw()
         laps = analysis.lap_list
         assert names(laps.count(), lambda i: laps.item(i).text()) == expected
@@ -295,9 +295,11 @@ def test_app_shows_the_sims_lap_numbers(app, tmp_path, monkeypatch):
     for left, right, shown in (before, folder, ['A · R5', 'B · R3 #2']), (folder, before, ['A · R3 #2', 'B · R5']):
         compare._load_side('A', left)
         compare._load_side('B', right)
+        wait(lambda: compare.side_a.session and compare.side_b.session)
+        compare.plot_widget.canvas.draw()
         assert [line.get_label() for line in compare.plot_widget.figure.axes[0].get_lines()][:2] == shown
-    assert names(compare.lap_a_combo.count(), compare.lap_a_combo.itemText) == NUMBERS[1:]
-    assert names(compare.lap_b_combo.count(), compare.lap_b_combo.itemText) == [f'R{i}' for i in range(1, 7)]
+    assert names(compare.side_a.lap.count(), compare.side_a.lap.itemText) == NUMBERS[1:]
+    assert names(compare.side_b.lap.count(), compare.side_b.lap.itemText) == [f'R{i}' for i in range(1, 7)]
     for side, name in (compare.side_a, 'R3 #2'), (compare.side_b, 'R5'):
         assert side.lap.currentText().startswith(f'{name}   1:29') and side.time.text().startswith('1:29')
     analysis.deleteLater()

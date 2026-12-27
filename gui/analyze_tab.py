@@ -1,40 +1,35 @@
 """Analyze tab — browse race_logs/ and compare laps interactively."""
 
 import csv
-import json
 import os
-import pickle
-import subprocess
-import sys
-from pathlib import Path
 
 from PySide6.QtWidgets import (
     QFrame, QWidget, QHBoxLayout, QVBoxLayout, QTreeView, QListWidget,
     QListWidgetItem, QSplitter, QPushButton, QTabWidget, QFileDialog,
 )
-from PySide6.QtCore import QProcess, Qt, Slot
+from PySide6.QtCore import Qt, Slot
 from PySide6.QtGui import QColor, QBrush, QIcon, QPixmap
 
 from matplotlib.figure import Figure
 from matplotlib.ticker import MaxNLocator
 
 from gui.chart_style import Canvas, Toolbar
+from gui.drive_reader import LOADING, DriveReader
 from gui.style import clock, dec, icon, picture, reading, text
 from gui.ibt_picker import IbtPicker, combo, badges
 from telemetry import theme
-from telemetry.garage import detail, set_priority
+from telemetry.garage import detail
 from telemetry.names import MODES, short
 from gui.session_view import configure_tree, search_box, timestamp
 from gui.lap_plot_widget import LapPlotWidget
 from gui.report_panel import ReportPanel
 from gui.log_browser_model import LogBrowserModel, parse_folder_name
 from telemetry.mini_sectors import sector_chart
-from telemetry.tick_source import in_front
 from telemetry.variance_analysis import variance_chart
 
 
 BEST_LAP_BG = QColor(theme.mix(theme.YOU, theme.PANEL, .16))
-CHOOSE, LOADING, NO_LAP = "Wähle links eine Aufzeichnung.", "Fahrt wird geladen …", "Keine Runde, die zählt."
+CHOOSE, NO_LAP = "Wähle links eine Aufzeichnung.", "Keine Runde, die zählt."
 
 
 def progress_chart(figure, drive):
@@ -94,7 +89,9 @@ class AnalyzeTab(QWidget):
         self.stale = False  # the list is older than the catalogue
         self.drive = None   # the telemetry.drive.Drive on the page
         self.about = ""     # an iRacing file in a few words
-        self.reader = None  # the process that reads the drive chosen
+        self.reader = DriveReader(self)
+        self.reader.ready.connect(self._show_drive)
+        self.reader.failed.connect(self._not_loaded)
         self._build_ui()
         self.refresh_logs()
 
@@ -266,7 +263,7 @@ class AnalyzeTab(QWidget):
             self.update_catalogue()
 
     def reset_view(self):
-        self._stop_reading()
+        self.reader.stop()
         self._current_session_dir = self.drive = None
         self.about = ""
         self.report.clear()
@@ -327,61 +324,19 @@ class AnalyzeTab(QWidget):
         self.title.setText("   /   ".join(part for part in (short(track), layout) if part))
         self._read({"folder": os.path.abspath(session_dir)})
 
-    # ------------------------------------------------------------------
-    # Reading, see telemetry.drive
-    # ------------------------------------------------------------------
     def _read(self, job):
-        """Have a process of its own read and work out this drive."""
         self.summary_label.setText("Wird geladen …")
         self.report.wait()
         self.plot.clear_laps(LOADING)
         self._clear_charts(LOADING)
-        reader = self.reader = QProcess(self)
-        reader.setWorkingDirectory(str(Path(__file__).resolve().parents[1]))
-        reader.finished.connect(lambda code, _: self._read_done(reader, code))
-        reader.errorOccurred.connect(lambda error: self._read_failed(reader, error))
-        with in_front():
-            reader.start(sys.executable, ["-m", "telemetry.drive"])
-        if self.reader:  # else it did not start
-            # The sim and the live view come first.
-            set_priority(reader.processId(), subprocess.BELOW_NORMAL_PRIORITY_CLASS)
-            reader.write(json.dumps(job).encode())
-            reader.closeWriteChannel()
-
-    def _read_failed(self, reader, error):
-        if error == QProcess.FailedToStart:  # finished does not come then
-            self._read_done(reader, -1)
-
-    def _read_done(self, reader, code):
-        reader.deleteLater()
-        if reader is not self.reader:
-            return  # stopped, only the drive chosen last counts
-        self.reader = None
-        if code:
-            why = bytes(reader.readAllStandardError()).decode("utf-8", "replace").strip()
-            self._not_loaded(why.rpartition("\n")[2] or reader.errorString())
-            return
-        with in_front():
-            drive = pickle.loads(reader.readAllStandardOutput().data())
-        self._show_drive(drive)
+        self.reader.read(job)
 
     def _not_loaded(self, why):
         self.reset_view()
         self.summary_label.setText(f"Die Aufzeichnung konnte nicht geladen werden: {why}")
 
-    def _stop_reading(self):
-        if self.reader:
-            self.reader.kill()
-            self.reader = None
-
     def shutdown(self):
-        self.reader = None
-        for reader in self.findChildren(QProcess):
-            # It cannot end before it gets its turn: with low priority that takes
-            # seconds on a busy PC.
-            set_priority(reader.processId(), subprocess.NORMAL_PRIORITY_CLASS)
-            reader.kill()
-            reader.waitForFinished(3000)
+        self.reader.shutdown()
 
     # ------------------------------------------------------------------
     def _show_drive(self, drive):

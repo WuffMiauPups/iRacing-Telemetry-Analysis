@@ -10,12 +10,13 @@ Layout (top to bottom):
     QTableView on the right.
 
 All data logic lives in `telemetry.session_compare`; this module only wires
-Qt widgets together.
+Qt widgets together. The drives are read in processes of their own, one for
+each side, see `gui.drive_reader`.
 """
 
 import os
 
-from PySide6.QtCore import Qt, Slot
+from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QComboBox, QFrame, QHBoxLayout, QHeaderView, QPushButton,
@@ -25,20 +26,22 @@ from PySide6.QtWidgets import (
 from gui.style import clock, dec, font, icon, reading, restyle, text
 from gui.session_view import configure_tree, search_box
 from gui.compare_plot_widget import COLOR_A, COLOR_B, ComparePlotWidget
+from gui.drive_reader import LOADING, DriveReader
 from gui.log_browser_model import LogBrowserModel
 from telemetry.names import MODES, short
 from telemetry.theme import GAIN, INK, LOSS, MUTED, PANEL, TEXT, lap, mix
-from telemetry.session_compare import (
-    build_sector_comparison, load_compare_session, sessions_are_compatible,
-)
+from telemetry.session_compare import build_sector_comparison, sessions_are_compatible
 
 
 SECTOR_HEADERS = ['Abschnitt', 'A', 'B', 'B − A', 'Schneller']
+NOT_CHOSEN = 'noch nicht gewählt'
 PARTS = {'Total': 'Runde', 'M1': 'Sektor 1', 'M2': 'Sektor 2', 'M3': 'Sektor 3'}
 
 
 class Side(QFrame):
     """What is compared on one side: the drive, the lap chosen and its time."""
+    changed = Signal()  # another drive, or none any more
+
     def __init__(self, tag, color):
         super().__init__(objectName="card")
         row = QHBoxLayout(self)
@@ -53,7 +56,7 @@ class Side(QFrame):
         self.name = text(f"Fahrt {tag}", "heading")
         self.name.setWordWrap(True)
         names.addWidget(self.name)
-        self.about = text("noch nicht gewählt", "muted")
+        self.about = text(NOT_CHOSEN, "muted")
         self.about.setWordWrap(True)
         names.addWidget(self.about)
         self.lap = QComboBox()
@@ -67,13 +70,35 @@ class Side(QFrame):
             box.addStretch()
             setattr(self, attribute, value)
             row.addLayout(box)
+        self.session = None     # the CompareSession on this side
+        self.note = NOT_CHOSEN  # why there is none
+        self.reader = DriveReader(self)
+        self.reader.ready.connect(self.take)
+        self.reader.failed.connect(lambda why: self.take(None, f"Die Fahrt konnte nicht geladen werden: {why}"))
 
-    def show_session(self, cs, lap):
-        """cs None: nothing chosen on this side yet."""
+    def load(self, session_dir):
+        self.take(None, LOADING)
+        self.reader.read({"compare": os.path.abspath(session_dir)})
+
+    def take(self, cs, note=""):
+        """Put a drive on this side, its best lap chosen."""
+        self.session, self.note = cs, note
+        self.lap.blockSignals(True)
+        self.lap.clear()
+        for ln in cs.valid_laps if cs else ():
+            best = ln == cs.best_lap
+            self.lap.addItem(lap(cs.labels[ln], cs.lap_times.get(ln), *['beste Runde'] * best), userData=ln)
+            if best:
+                self.lap.setCurrentIndex(self.lap.count() - 1)
+        self.lap.blockSignals(False)
+        self.changed.emit()
+
+    def show_session(self):
+        cs, lap = self.session, self.lap.currentData()
         track, _, layout = (cs.track_name or "?").partition(" - ") if cs else ("", "", "")
         self.name.setText("   /   ".join(p for p in (short(track), layout) if p) if cs else f"Fahrt {self.tag}")
         self.about.setText("   ·   ".join(p for p in (
-            cs.car_name, MODES.get(cs.session_type, cs.session_type)) if p) if cs else "noch nicht gewählt")
+            cs.car_name, MODES.get(cs.session_type, cs.session_type)) if p) if cs else self.note)
         self.time.setText(clock(cs.lap_times.get(lap)) if cs else "—")
         self.possible.setText(clock(cs.theoretical_best) if cs else "—")
 
@@ -84,8 +109,6 @@ class CompareTab(QWidget):
     def __init__(self, race_logs_dir, parent=None):
         super().__init__(parent)
         self._race_logs_dir = race_logs_dir
-        self._session_a = None
-        self._session_b = None
         self._build_ui()
         self.refresh_logs()
 
@@ -121,9 +144,9 @@ class CompareTab(QWidget):
         sides.addWidget(self.side_a, 1)
         sides.addWidget(self.side_b, 1)
         root.addLayout(sides)
-        self.lap_a_combo, self.lap_b_combo = self.side_a.lap, self.side_b.lap
-        self.lap_a_combo.currentIndexChanged.connect(self._on_lap_a_changed)
-        self.lap_b_combo.currentIndexChanged.connect(self._on_lap_b_changed)
+        for side in self.side_a, self.side_b:
+            side.changed.connect(self._render)
+            side.lap.currentIndexChanged.connect(self._render)
 
         # Bottom row — plot + table.
         bottom = QSplitter(Qt.Horizontal)
@@ -223,75 +246,33 @@ class CompareTab(QWidget):
         if path:
             self._load_side('B', path)
 
-    @Slot(int)
-    def _on_lap_a_changed(self, _idx):
-        self._render()
-
-    @Slot(int)
-    def _on_lap_b_changed(self, _idx):
-        self._render()
-
-    # ----------------------------------------------------------- Loading
     def _load_side(self, side, session_dir):
-        self.summary_label.setText(f'Lade Fahrt {side} …')
-        # Force a paint before the (potentially) multi-second load.
-        self.summary_label.repaint()
-        try:
-            cs = load_compare_session(session_dir)
-        except Exception as e:
-            cs = None
-            self.summary_label.setText(f'Fehler beim Laden von {side}: {e}')
+        (self.side_a if side == 'A' else self.side_b).load(session_dir)
 
-        if cs is None:
-            if side=="A":
-                self._session_a = None
-                self.lap_a_combo.clear()
-            else:
-                self._session_b = None
-                self.lap_b_combo.clear()
-            self._render()
-            self.summary_label.setText(
-                f'Fahrt {side} enthält keine auswertbare Telemetrie.')
-            return
-
-        if side == 'A':
-            self._session_a = cs
-            self._populate_lap_combo(self.lap_a_combo, cs)
-        else:
-            self._session_b = cs
-            self._populate_lap_combo(self.lap_b_combo, cs)
-
-        self._render()
-
-    def _populate_lap_combo(self, combo, cs):
-        """Fill a lap dropdown with this session's valid laps, pre-select best."""
-        combo.blockSignals(True)
-        combo.clear()
-        default_index = 0
-        for i, ln in enumerate(cs.valid_laps):
-            best = ln == cs.best_lap
-            if best:
-                default_index = i
-            combo.addItem(lap(cs.labels[ln], cs.lap_times.get(ln), *['beste Runde'] * best), userData=ln)
-        combo.setCurrentIndex(default_index)
-        combo.blockSignals(False)
+    def shutdown(self):
+        for side in self.side_a, self.side_b:
+            side.reader.shutdown()
 
     # ----------------------------------------------------------- Render
     def _render(self):
-        a = self._session_a
-        b = self._session_b
-        lap_a = self.lap_a_combo.currentData()
-        lap_b = self.lap_b_combo.currentData()
-        self.side_a.show_session(a, lap_a)
-        self.side_b.show_session(b, lap_b)
+        sides = self.side_a, self.side_b
+        for side in sides:
+            side.show_session()
+        a, b = (side.session for side in sides)
+        lap_a, lap_b = (side.lap.currentData() for side in sides)
         restyle(self.summary_label, "level", "none")
         if a is None or b is None:
             self.summary_label.setText('')
-            self.plot_widget.clear()
+            if LOADING in (side.note for side in sides):
+                self.plot_widget.show_message(LOADING)
+            else:
+                self.plot_widget.clear()
             self._reset_table_headers()
             return
 
         ok, reason = sessions_are_compatible(a, b)
+        if ok and None in (lap_a, lap_b):
+            ok, reason = False, f"Fahrt {'A' if lap_a is None else 'B'} hat keine Runde, die zählt"
         if not ok:
             self.summary_label.setText(reason)
             self.plot_widget.show_message(reason)

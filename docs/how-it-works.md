@@ -255,6 +255,7 @@ gui/
   analyze_tab.py           Analyse tab: session list + report + 4 plot sub-tabs + CSV export
   report_panel.py          The report above the charts of the Analyse tab
   compare_tab.py           Vergleich tab: two-session overlay + sector delta table
+  drive_reader.py          Has a drive read for the Analyse and Vergleich tabs, see telemetry/drive.py
   splits_tab.py            Splitzeiten tab: lap times of five driver levels and your own
   garage_tab.py            Aufzeichnungen tab: every recording and setup, searchable
   compare_plot_widget.py   Blue/orange two-lap overlay with cumulative delta panel
@@ -285,10 +286,10 @@ telemetry/
   mini_sectors.py          21-sector interpolation + theoretical-best math
   variance_analysis.py     Brake / throttle / steering event clustering
   race_report.py           The corners that cost the most time, and why, in sentences
-  drive.py                 One drive read and worked out for the Analyse tab, in a process of its own
+  drive.py                 One drive read and worked out for the Analyse or Vergleich tab, in a process of its own
   session_meta.py          session_meta.json read/write
   session_history.py       Cross-session PB scanner
-  session_compare.py       Pure data layer for the Vergleich tab
+  session_compare.py       What the Vergleich tab shows of a session: curves, clock and sectors of each lap
   timing.py                SectorTracker + CatchCalculator + TimingMonitor
   session.py               SessionMonitor (track info, weather)
   track_map.py             Live track-layout recorder
@@ -337,6 +338,10 @@ on session end (next session / iRacing closes / worker.stop), in a process of it
 on choosing a drive in the Analyse tab, in a process of its own (telemetry.drive):
   └─► telemetry_detailed.csv or the .ibt file, read once ──► Drive (laps, curves, sectors, report)
         └─► AnalyzeTab ──► the charts, built and drawn in helpings of 8 ms
+
+on choosing a drive on one side of the Vergleich tab, in a process of its own (telemetry.drive):
+  └─► telemetry_detailed.csv, read once ──► CompareSession (curves, clocks, sectors)
+        └─► CompareTab ──► table and chart, as soon as both sides are there
 ```
 
 ### Why nothing may stop the window
@@ -344,13 +349,16 @@ on choosing a drive in the Analyse tab, in a process of its own (telemetry.drive
 The 60 Hz reader lives in the same process as the window, and Python lets only
 one of them work at a time. Whatever takes longer than about 50 ms therefore
 goes into a process of its own: importing recordings, the pictures of a finished
-session, and reading a drive for the Analyse tab, which takes 1 to 3 seconds.
+session, and reading a drive for the Analyse or Vergleich tab, which takes 1 to 3
+seconds.
 Drawing cannot leave the window's process. The canvas in `gui/chart_style.py`
 splits it: a chart is a generator that builds itself in parts, the canvas draws
 one element after the other, and after every 8 ms the window gets its turn. Until
 a picture is complete the old one stays, and a chart nobody sees is not drawn.
-The largest part that cannot be split is matplotlib working out the margins,
-20 to 25 ms.
+Two things cannot be split: matplotlib working out the margins, 20 to 25 ms, and
+Python looking through its objects for memory to clear away. Everything that is
+there at the start is left out of that, see `main()` in `app.py`: it takes about
+20 ms instead of 45, at most 50.
 
 ## Limits
 

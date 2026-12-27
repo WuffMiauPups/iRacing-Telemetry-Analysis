@@ -1,5 +1,6 @@
 """The summary and the images of a finished recording come from a process of
 their own, and the app asks for the new list when they are there."""
+import gc
 import json
 import shutil
 import subprocess
@@ -203,3 +204,30 @@ def test_closing_takes_the_window_away_and_stops_the_worker_first(window):
     window.close()
     assert not window.isVisible() and window.thread.isFinished()
     assert [call for call in calls if call != 'run'] == [('stop', False), 'garage']
+
+
+def test_closing_ends_the_reading_of_drives(window, tmp_path):
+    from PySide6.QtCore import QProcess
+    window, _, _ = window
+    compare = window.compare_tab
+    readers = window.analyze_tab.reader, compare.side_a.reader, compare.side_b.reader
+    for reader in readers:
+        reader.read({'folder': str(tmp_path)})
+    processes = [reader.process for reader in readers]
+    window.close()
+    assert [process.state() for process in processes] == [QProcess.NotRunning] * 3
+
+
+def test_what_the_start_leaves_is_not_looked_through_every_time(monkeypatch):
+    import app as module
+    before, left_out = gc.get_freeze_count(), []
+    monkeypatch.setattr(module, 'QApplication', lambda argv: SimpleNamespace(
+        exec=lambda: left_out.append(gc.get_freeze_count())))
+    monkeypatch.setattr(module, 'MainWindow', lambda offline: SimpleNamespace(
+        show=lambda: None, strategy_tab=SimpleNamespace(engineer=SimpleNamespace(speaker=SimpleNamespace(on=False)))))
+    try:
+        with pytest.raises(SystemExit):
+            module.main()
+    finally:
+        gc.unfreeze()
+    assert left_out[0] > before

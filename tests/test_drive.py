@@ -12,6 +12,7 @@ import pytest
 from telemetry import drive
 from telemetry.garage import detail
 from telemetry.lap_data import FLAG_CHECKERED, FLAG_START_GO, get_lap_times, load_session, load_with_metadata
+from telemetry.session_compare import CompareSession, load_compare_session
 from tests.test_lap_lines import DRIVE, OUT, TWICE, lap, record
 from tests.test_own_times import catalogue, recording
 from tests.test_own_times import lap as driven
@@ -23,11 +24,13 @@ def python(*args, job=None):
     return subprocess.run([sys.executable, *args], cwd=ROOT, capture_output=True, input=json.dumps(job).encode())
 
 
-def test_the_ticks_are_read_only_once(tmp_path, monkeypatch):
+@pytest.mark.parametrize('read, laps', [(lambda folder: drive.own(folder).laps, 7),
+                                        (lambda folder: load_compare_session(folder).valid_laps, 6)])
+def test_the_ticks_are_read_only_once(tmp_path, monkeypatch, read, laps):
     folder = record(tmp_path / 'a_Practice', *TWICE)
     opened, real = [], builtins.open
     monkeypatch.setattr(builtins, 'open', lambda path, *a, **more: opened.append(str(path)) or real(path, *a, **more))
-    assert len(drive.own(folder).laps) == 7
+    assert len(read(folder)) == laps
     assert sum(path.endswith('.csv') for path in opened) == 1
 
 
@@ -68,8 +71,13 @@ def test_the_window_gets_what_the_process_worked_out(tmp_path):
     result = pickle.loads(done.stdout)
     assert isinstance(result, drive.Drive) and result.session == 'Practice'
     np.testing.assert_equal(result._asdict(), drive.own(folder)._asdict())
-    done = python('-m', 'telemetry.drive', job={'folder': str(tmp_path)})
-    assert done.returncode and done.stderr.strip() == b'Keine Telemetrie gefunden'
+    done = python('-m', 'telemetry.drive', job={'compare': str(folder)})
+    result = pickle.loads(done.stdout)
+    assert isinstance(result, CompareSession) and result.session_type == 'Practice'
+    np.testing.assert_equal(vars(result), vars(load_compare_session(str(folder))))
+    for job in 'folder', 'compare':
+        done = python('-m', 'telemetry.drive', job={job: str(tmp_path)})
+        assert done.returncode and done.stderr.strip() == b'Keine Telemetrie gefunden'
 
 
 def test_the_lap_the_others_are_compared_with(tmp_path, catalogue):

@@ -77,7 +77,7 @@ def told(panel):
 
 
 def done(page):
-    wait(lambda: page.reader is None)
+    wait(lambda: page.reader.process is None)
     return told(page.report)
 
 
@@ -133,12 +133,12 @@ def test_only_the_drive_chosen_last_counts(page):
     own(page, '2026-01-02_10-00_Track_Practice')
     assert page.summary_label.text() == 'Wird geladen …' and shown(page) == [LOADING]
     own(page, '2026-01-03_10-00_Track_Practice')
-    for ended in (lambda: page.reader is None), (lambda: not page.findChildren(QProcess)):  # then the first one too
+    for ended in (lambda: page.reader.process is None), (lambda: not page.findChildren(QProcess)):  # then the first one too
         wait(ended)
         assert page.lap_list.count() == 3 and page.summary_label.text() == 'Training   ·   2 Runden gewertet'
     own(page, '2026-01-02_10-00_Track_Practice')
     page.source.setCurrentIndex(0)
-    assert page.reader is None and page.report.isHidden()
+    assert page.reader.process is None and page.report.isHidden()
     wait(lambda: not page.findChildren(QProcess))
     assert page.lap_list.count() == 0 and shown(page) == [CHOOSE]
 
@@ -171,7 +171,7 @@ def test_a_drive_that_cannot_be_read_gives_a_reason(page, monkeypatch):
 
 def test_closing_the_window_ends_the_reading(page):
     own(page, '2026-01-02_10-00_Track_Practice')
-    process = page.reader
+    process = page.reader.process
     assert priority(process.processId()) == subprocess.BELOW_NORMAL_PRIORITY_CLASS  # the sim comes first
     page.shutdown()
     assert process.state() == QProcess.NotRunning

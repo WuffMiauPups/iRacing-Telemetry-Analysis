@@ -14,6 +14,7 @@ The existing terminal entry (`python main.py`) remains available unchanged
 for users who prefer the CLI.
 """
 
+import gc
 import os
 import sys
 
@@ -97,6 +98,7 @@ class MainWindow(QMainWindow):
         self.garage_tab.shutdown()
         self.splits_tab.shutdown()
         self.analyze_tab.shutdown()
+        self.compare_tab.shutdown()
         if self.thread is None:
             super().closeEvent(event)
             return
@@ -115,6 +117,10 @@ def main():
     app = QApplication(sys.argv)
     win = MainWindow(offline="--offline" in sys.argv)
     win.show()
+    # While Python looks for memory to clear away everything stands still. What is there by now
+    # stays to the end, so it need not be looked through every time.
+    gc.collect()
+    gc.freeze()
     voice = win.strategy_tab.engineer.speaker
     if voice.on:  # loading it holds up the recording for a moment: now, not in the middle of a race
         QTimer.singleShot(0, voice.start)
