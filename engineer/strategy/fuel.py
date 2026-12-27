@@ -18,7 +18,16 @@ STOP_COST = {('Ferrari 296 GT3', 'monza full'): (21.5, 2.59),
 # Seconds for four new tyres where the crew begins with them after the fuel, by car. The mean of six
 # recorded stops, 19.9 to 22.7 s.
 TYRE_TIME = {'Ferrari 296 GT3': 21.4}
+# Seconds a car stands for a stop without any service, the litres a second that go in, and by how many seconds both may be
+# wrong over a usual stop. Other GT3 cars lose as much as the Ferrari in official races, give or take a second.
+SERVICE = {'Ferrari 296 GT3': (1.42, 2.595, 0.)}
+GT3, OTHER = (1.42, 2.595, 1.), (1.5, 2.6, 4.)
 FIELDS = ('range', 'rest', 'state', 'missing', 'stops', 'earliest', 'latest', 'add', 'note')
+
+
+def standing(car):
+    """The entry of SERVICE for a car, or what is likely for one that is not in there."""
+    return SERVICE.get(car) or (GT3 if 'GT3' in car else OTHER)
 
 
 def rule(refuel):

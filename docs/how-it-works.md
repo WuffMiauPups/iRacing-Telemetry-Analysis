@@ -61,7 +61,7 @@ number or work on the code.
 - **Detailed CSV** (`telemetry_detailed.csv`): 61 channels at 60 Hz for the Analyse and Vergleich pages: speed, throttle, brake, gear, RPM, steering angle + torque, position, class position, current / last / best lap times, gaps ahead / behind, incidents, fuel level & usage, lateral / longitudinal acceleration, yaw / pitch / roll, velocity XYZ, oil temp & pressure, water temp, voltage, session flags, pit status, delta-to-best-lap.
 - **Lap summary CSV** (`lap_summary.csv`): per-lap aggregated stats under the sim's own lap number: lap time, place and places gained, fuel used, avg / max speed, gear shifts. `LapsDone` counts the laps that are really driven: in a race those up to the finish, else from line to line.
 - **session_meta.json.** Track key, car name, session type, start time, official sector boundaries, car setup and the car / weekend data of the session header. No driver names or IDs. Written once at session start so post-session tools can reload the track layout without an iRacing connection.
-- **Race engineer** (`engineer_calls.jsonl`): in a race the Strategie page covers, every call and every silent forecast, and what became of it.
+- **Race engineer** (`engineer_calls.jsonl`): in a race on a road course, every call and every silent forecast, and what became of it.
 - **Continuous lap numbering** (`Lap` of the detailed CSV): handles iRacing's lap-counter resets in Practice mode; `SimLap` beside it is the sim's own number.
 
 ## How the numbers are worked out
@@ -217,6 +217,22 @@ python -m telemetry.lap_analysis race_logs/<session_folder>
 
 ```bash
 python -m telemetry.track_map <file.ibt> ...
+```
+
+**Pit lanes.** `engineer/data/pit_lanes.json` says for every track that has been
+seen where pit road begins and ends and what a stop costs there. This makes it
+anew from the recordings and the downloaded race results. What the app learns
+from the cars on a track that is not in there goes into `race_logs/pit_lanes.json`.
+
+```bash
+python -m engineer.replay.pit_lanes <folder of .ibt files> race_logs eventresults
+```
+
+**What the race engineer would have said** in a recorded race, and whether his
+forecasts came true:
+
+```bash
+python -m engineer.replay.calls race_logs/<session_folder>
 ```
 
 **A voice of your own for the race engineer.** Without anything behind it the

@@ -154,10 +154,13 @@ def shown(warm, **change):
     return copy.deepcopy(model).feed(dict(row, **change), force=True)
 
 
+REF = driver.reference(driver.find({'TrackName': 'monza full'}), 'Ferrari 296 GT3')
+
+
 def losses(*litres, tyres=0.):
-    """What stops with so much fuel cost at the first point after pit road. 32 l went in at the reference stop."""
-    ref = driver.reference()
-    return pytest.approx([ref['points']['B']['loss'] + (each-32)/ref['rate'] + tyres for each in litres], abs=.001)
+    """What stops with so much fuel cost at the first point after pit road. With 32 l it was 32.2 s at a recorded stop."""
+    assert REF['points']['B']['loss'] + 32/REF['rate'] == pytest.approx(32.16, abs=.02)
+    return pytest.approx([REF['points']['B']['loss'] + each/REF['rate'] + tyres for each in litres], abs=.001)
 
 
 def test_four_new_tyres_are_in_the_plan(warm):
@@ -199,7 +202,7 @@ def test_with_new_tyres_chosen_pit_road_is_still_pit_road(warm):
 
 def room(use):
     """What fits in at the three entries, 20 l now: every lap to them makes room for what the car uses in it."""
-    return [20 + use*(driver.reference()['entry']-.675+lap) for lap in range(3)]
+    return [20 + use*(REF['entry']-.675+lap) for lap in range(3)]
 
 
 @pytest.mark.parametrize('chosen', [40., 25., 22., 20.])

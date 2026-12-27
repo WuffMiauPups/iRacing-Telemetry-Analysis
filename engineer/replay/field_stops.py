@@ -39,7 +39,7 @@ def race(args):
     cars = defaultdict(dict)
     for row in json.loads(chart.read_text(encoding='utf-8-sig'))['data']:
         cars[row['group_id']][row['lap_number']] = (row['session_time'] / 1e4, row['lap_time'] / 1e4, set(row['lap_events'] or ()))
-    return dict(track=result['track']['track_id'], name=result['track']['track_name'], laps=result['event_laps_complete'],
+    return dict(track=result['track']['track_id'], name=result['track']['track_name'], layout=result['track'].get('config_name') or '', laps=result['event_laps_complete'],
                 group=(result['track']['track_id'], result['season_id'], result['race_week_num']), cars=list(cars.values()))
 
 

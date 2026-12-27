@@ -30,10 +30,12 @@ from telemetry.session_meta import write_session_meta
 from telemetry.session_history import get_track_pb
 from telemetry.tick_source import Moment, how_far, moment
 from engineer.strategy.advice import Advisor
-from engineer.strategy.fuel import STOP_COST, TYRE_TIME
+from engineer.strategy import pitlane
+from engineer.strategy.fuel import STOP_COST, TYRE_TIME, standing
 
 
 RACE_LOGS_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'race_logs')
+PIT_LANES = os.path.join(RACE_LOGS_DIR, 'pit_lanes.json')  # what the cars showed on tracks that were not known
 
 # Finish the recording this many seconds after iRacing drops, provided at
 # least one completed lap was recorded.
@@ -119,6 +121,7 @@ class TelemetryWorker(QObject):
         self.track_mapper = None
         self.recorder = None
         self._shadow = None
+        self._lane = None     # the pit lane of the track, if stops are to be planned there
         self._display = None
         self.data_logger = None
         self.advisor = None
@@ -437,11 +440,12 @@ class TelemetryWorker(QObject):
         self._at, self._seam, self._unclear = Moment(self._at.session, None, None), False, None
 
     def _sync_display(self):
-        # Only the supported race gets the secondary, bounded consumer.
+        # Only a race gets the secondary, bounded consumer.
         try:
             number = self.conn.get('SessionNum')
             race = self._session_type == 'Race' and number is not None
-            track = (self.conn.weekend_info or {}).get('TrackName')
+            weekend = self.conn.weekend_info or {}
+            track = weekend.get('TrackName')
             info = self.conn.driver_info or {}
             drivers = info.get('Drivers') or []
             car = _car(info)
@@ -450,7 +454,7 @@ class TelemetryWorker(QObject):
                 # Session data that cannot be read for a moment says nothing;
                 # the type is then the fallback of _detect_session_type.
                 if (self._session_type in ('Race', 'Session') and self._display.session == number
-                        and track in (None, 'monza full') and car in (None, 'Ferrari 296 GT3')):
+                        and track in (None, self._lane.track) and car in (None, self._display.engine.car)):
                     if numbers:
                         self._display.engine.numbers = numbers
                     self._display.engine.tank = _tank(info) or self._display.engine.tank
@@ -458,11 +462,17 @@ class TelemetryWorker(QObject):
                 self.recorder.listeners.remove(self._display.take)
                 self._display.close()
                 self._display = None
-            if not race or track != 'monza full' or car != 'Ferrari 296 GT3':
+            if self._lane and self._lane.take in self.recorder.listeners:
+                self.recorder.listeners.remove(self._lane.take)
+            if track and (self._lane is None or self._lane.track != track):
+                self._lane = pitlane.find(weekend, info.get('DriverPitTrkPct'), PIT_LANES)
+            if not race or not car or not track or not self._lane:
+                if self._lane and self._lane.missing:  # whoever drives in or out shows where that is; the display does it itself
+                    self.recorder.listeners.append(self._lane.take)
                 return
             from engineer.strategy.calls import LOG
             from engineer.strategy.driver import Driver, LiveDriver
-            self._display = LiveDriver(Driver(track,car,numbers,config.SAMPLE_HZ,_tank(info)),number)
+            self._display = LiveDriver(Driver(track,car,numbers,config.SAMPLE_HZ,_tank(info),self._lane),number)
             if self._session_dir:
                 self._display.log = os.path.join(self._session_dir, LOG)
             self.recorder.listeners.append(self._display.take)
@@ -502,6 +512,9 @@ class TelemetryWorker(QObject):
             reserve, refuel = self.fuel_settings
             car = _car(info)
             cost = STOP_COST.get((car, (self.conn.weekend_info or {}).get('TrackName')))
+            if cost is None and car and self._lane:  # not measured with this car here
+                still, rate, _ = standing(car)
+                cost = self._lane.cost()[1] + still, rate
             return self.advisor.advice(time.time(), _tank(info), reserve, refuel, cost, TYRE_TIME.get(car))
         except Exception as e:
             message = f'{type(e).__name__}: {e}'

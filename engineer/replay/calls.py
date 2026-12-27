@@ -12,6 +12,7 @@ import sys
 import numpy as np
 
 from engineer.strategy.driver import CHANNELS, LAPS, Driver
+from engineer.strategy.pitlane import find
 from telemetry.channel_archive import ChannelArchive
 
 
@@ -24,7 +25,7 @@ def replay(folder, session=None, numbers=None):
     rows = np.flatnonzero(of == (of.max() if session is None else session))
     data = {name: np.asarray(archive[name])[rows] for name in (*CHANNELS, LAPS) if name in archive}
     driver = Driver(info['TrackName'], meta['car_name'], numbers or {i: str(i) for i in range(64)},
-                    tank=info['DriverCarFuelMaxLtr'] * info['DriverCarMaxFuelPct'])
+                    tank=info['DriverCarFuelMaxLtr'] * info['DriverCarMaxFuelPct'], lane=find(info, info.get('DriverPitTrkPct')))
     out = []
     for i in range(len(rows)):
         frame = driver.feed({name: values[i] for name, values in data.items()})

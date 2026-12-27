@@ -44,6 +44,13 @@ def drawn(monkeypatch):
     return draw
 
 
+def fonts():
+    """The offscreen platform brings no fonts of its own."""
+    for name in FONTS:
+        if QFontDatabase.addApplicationFont(f'C:/Windows/Fonts/{name}.ttf') < 0:
+            pytest.skip('font of the display not installed')
+
+
 def new(now, before):
     return sorted(now.keys() - before.keys())
 
@@ -53,6 +60,19 @@ def test_an_old_frame_is_drawn_without_the_new_notes(drawn):
     assert 'Boxenfenster' in before and '2 Gegner ohne Position' in before
     assert not any(YELLOW in text or 'neben der Strecke' in text for text in before)
     assert not any('Reparatur' in text for text in drawn(status='pit', plans=[], review=REVIEW))
+
+
+def test_the_track_of_the_race_is_named(drawn):
+    fonts()
+    where = dict(title='Road America', key='Road America - Full Course', about=True, marks=dict(B=.067, C=.129))
+    texts = drawn(where=where)
+    assert 'Road America' in texts and not any('Monza' in text for text in texts)
+    # What the way through the pits costs was not measured with this car here.
+    assert 'Boxenverlust ca. 35,0 s' in texts
+    assert 'Boxenverlust   35,0 s' in drawn(where=dict(where, about=False))
+    assert 'Monza   /   GT3' in drawn() and 'Boxenverlust   35,0 s' in drawn()  # the example race
+    long = [text for text in drawn(where=dict(where, title='Circuit de Barcelona-Catalunya Historic')) if text.startswith('Circ')]
+    assert len(long) == 1 and long[0].endswith('…')
 
 
 def test_the_notes_are_written(drawn):
@@ -88,10 +108,9 @@ def test_yellow_is_written_over_the_comparison(drawn):
 
 
 def test_the_new_notes_fit(drawn):
-    # The offscreen platform brings no fonts of its own.
-    for name in FONTS:
-        if QFontDatabase.addApplicationFont(f'C:/Windows/Fonts/{name}.ttf') < 0:
-            pytest.skip('font of the display not installed')
+    fonts()
+    texts = drawn(where=dict(title='x', marks={}, about=True), tyres=21.4)
+    assert texts['Boxenverlust mit vier neuen Reifen ca. 35,0 s'] < 1
     for change in (dict(yellow=True, beside_front=['777', 'off'], beside_back=['777', 'pit']), dict(status='repair', plans=[]),
                    dict(status='caution', plans=[]), dict(status='black', plans=[]), dict(status='disqualified', plans=[]),
                    dict(status='pit', plans=[], review=dict(REVIEW, repair=True))):
